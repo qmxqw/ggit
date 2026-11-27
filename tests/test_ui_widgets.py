@@ -4,7 +4,7 @@ import unittest
 
 import support
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QFontMetrics, QMouseEvent, QTextDocument
+from PySide6.QtGui import QEnterEvent, QFontMetrics, QKeyEvent, QMouseEvent, QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QSplitter, QToolTip, QWidget
 from support import TempDir, write
@@ -19,8 +19,25 @@ from ggit.ui_dialogs import PickerDialog
 from ggit.ui_diff import MODE_SPLIT, DiffDocument
 from ggit.ui_docs import DocArea
 from ggit.ui_files import FileDocument
-from ggit.ui_graph import TIP_GAP, TOOLTIP_MAX_W, CommitModel, CommitTip, GraphView, row_refs
+from ggit.ui_graph import (
+    TIP_GAP,
+    TIP_GRACE_MS,
+    TOOLTIP_BODY_LINES,
+    TOOLTIP_MAX_H,
+    TOOLTIP_MAX_W,
+    CommitModel,
+    CommitTip,
+    GraphView,
+    row_refs,
+)
 from ggit.ui_status import ProjectStatusBar
+
+
+def use_theme(case: support.QtTestCase) -> None:
+    """套上程序的样式表（提示框的边框、内边距、滚动条宽度都来自它），测试完恢复。"""
+    old = case.app.styleSheet()
+    case.app.setStyleSheet(theme.stylesheet())
+    case.addCleanup(case.app.setStyleSheet, old)
 
 
 class PickerDialogTest(support.QtTestCase):
@@ -217,32 +234,74 @@ class CommitTooltipTest(support.QtTestCase):
         self.assertEqual(doc.find("v1.2.3").block().layout().lineCount(), 1)
 
     def test_tip_label_not_squeezed(self):
-        """真的弹出提示框：Qt 自己给富文本定的宽度会把长行压窄；按内容定宽后放得下最长的一行。"""
+        """真的弹出提示框：Qt 自己给富文本定的宽度会把长行压窄；按内容定宽后放得下最长的一行，也不出滚动条。"""
+        use_theme(self)
         fm = QFontMetrics(QToolTip.font())
         words = ["word"]
         while fm.horizontalAdvance(" ".join([*words, "word"])) < TOOLTIP_MAX_W - 40:
             words.append("word")
         line = " ".join(words)
-        label = CommitTip()
-        self.addCleanup(label.deleteLater)
-        label.show_at(self.tooltip(Commit("1" * 40, [], "alice", 1000, [], "标题", line)), 0, 0)
-        self.assertGreaterEqual(label.contentsRect().width(), fm.horizontalAdvance(line))
+        tip = CommitTip()
+        self.addCleanup(tip.deleteLater)
+        tip.show_at(self.tooltip(Commit("1" * 40, [], "alice", 1000, [], "标题", line)), 0, 0)
+        self.assertGreaterEqual(tip.label.contentsRect().width(), fm.horizontalAdvance(line))
+        self.assertEqual(tip.area.verticalScrollBar().maximum(), 0)
 
-    def test_body_shows_first_30_lines(self):
-        body = "\n".join(f"line{i} <x>" for i in range(1, 41))
+    def test_long_tip_scrolls(self):
+        """正文很长：提示框限高、框里出滚动条，文字不被滚动条挤窄。"""
+        use_theme(self)
+        tip = CommitTip()
+        self.addCleanup(tip.deleteLater)
+        body = "\n".join(f"line {i}" for i in range(300))
+        tip.show_at(self.tooltip(Commit("1" * 40, [], "alice", 1000, [], "标题", body)), 0, 0)
+        self.app.processEvents()
+        self.assertLessEqual(tip.height(), tip.screen().availableGeometry().height() * TOOLTIP_MAX_H)
+        bar = tip.area.verticalScrollBar()
+        self.assertTrue(bar.isVisible())
+        self.assertGreater(bar.maximum(), 0)
+        self.assertGreaterEqual(tip.label.width(), tip.label.sizeHint().width())
+
+    def test_copy_selection_with_ctrl_c(self):
+        """鼠标在提示框里、选中了字：Ctrl+C 复制（提示框不抢焦点，按键发给主窗口里的控件也能复制）；移出去就不管了。"""
+        tip = CommitTip()
+        self.addCleanup(tip.deleteLater)
+        html = self.tooltip(Commit("1" * 40, [], "alice", 1000, [], "标题一二三"))
+        tip.show_at(html, 0, 0)
+        tip.label.setSelection(self.doc(html).toPlainText().index("标题一二三"), 5)
+        other = QWidget()
+        self.addCleanup(other.deleteLater)
+        clipboard = QApplication.clipboard()
+
+        def ctrl_c():
+            QApplication.sendEvent(other, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_C,
+                                                    Qt.KeyboardModifier.ControlModifier))
+
+        p = QPointF(5, 5)
+        QApplication.sendEvent(tip, QEnterEvent(p, p, tip.mapToGlobal(p)))
+        clipboard.setText("")
+        ctrl_c()
+        self.assertEqual(clipboard.text(), "标题一二三")
+        QApplication.sendEvent(tip, QEvent(QEvent.Type.Leave))
+        clipboard.setText("")
+        ctrl_c()
+        self.assertEqual(clipboard.text(), "")
+
+    def test_body_capped(self):
+        n = TOOLTIP_BODY_LINES
+        body = "\n".join(f"line{i} <x>" for i in range(1, n + 11))
         tip = self.tooltip(Commit("1" * 40, [], "alice", 1000, [], "标题", body))
-        self.assertIn("line30 &lt;x&gt;", tip)                    # 正文按原样显示（转义过）
-        self.assertNotIn("line31", tip)
+        self.assertIn(f"line{n} &lt;x&gt;", tip)                  # 正文按原样显示（转义过）
+        self.assertNotIn(f"line{n + 1} ", tip)
         self.assertIn("还有 10 行", tip)
         self.assertLess(tip.index("标题"), tip.index("line1 "))    # 标题在正文前面
 
 
 class GraphTooltipTest(support.QtTestCase):
-    def test_tooltip_follows_rows(self):
-        """提示框跟着鼠标所在的行换内容；贴在右边那一栏（正文区）的左侧、和行顶对齐，不挡提交图；按下鼠标就收起。"""
+    def make_view(self):
+        """提交图在左、正文区在右，两个提交。"""
         splitter = QSplitter(Qt.Orientation.Horizontal)
         view = GraphView()
-        model = CommitModel()
+        model = CommitModel(view)
         view.setModel(model)
         content = QWidget()
         splitter.addWidget(view)
@@ -256,22 +315,47 @@ class GraphTooltipTest(support.QtTestCase):
         splitter.setSizes([250, 350])
         splitter.show()
         self.app.processEvents()
+        return view, content
 
-        def mouse(kind, y, button=Qt.MouseButton.NoButton):
-            p = QPointF(50, y)
-            QApplication.sendEvent(view.viewport(), QMouseEvent(kind, p, view.viewport().mapToGlobal(p), button,
-                                                                button, Qt.KeyboardModifier.NoModifier))
+    @staticmethod
+    def mouse(view, kind, y, x=50, button=Qt.MouseButton.NoButton):
+        p = QPointF(x, y)
+        QApplication.sendEvent(view.viewport(), QMouseEvent(kind, p, view.viewport().mapToGlobal(p), button,
+                                                            button, Qt.KeyboardModifier.NoModifier))
 
+    def test_tooltip_follows_rows(self):
+        """提示框跟着鼠标所在的行换内容；贴在右边那一栏（正文区）的左侧、和行顶对齐，不挡提交图；按下鼠标就收起。"""
+        view, content = self.make_view()
         row_h = view.sizeHintForRow(0)
-        mouse(QEvent.Type.MouseMove, row_h // 2)
+        self.mouse(view, QEvent.Type.MouseMove, row_h // 2)
         self.assertTrue(view.tip.isVisible())
         self.assertIn("commit 1", view.tip.text())
-        mouse(QEvent.Type.MouseMove, row_h + row_h // 2)
+        self.mouse(view, QEvent.Type.MouseMove, row_h + row_h // 2)
         self.assertIn("commit 2", view.tip.text())
         self.assertEqual(view.tip.x(), content.mapToGlobal(QPoint(0, 0)).x() + TIP_GAP)
         self.assertEqual(view.tip.y(), view.viewport().mapToGlobal(QPoint(0, row_h)).y())
-        mouse(QEvent.Type.MouseButtonPress, row_h + row_h // 2, Qt.MouseButton.LeftButton)   # 按下：提示消失
-        self.assertFalse(view.tip.isVisible())
+        self.mouse(view, QEvent.Type.MouseButtonPress, row_h + row_h // 2, button=Qt.MouseButton.LeftButton)
+        self.assertFalse(view.tip.isVisible())                  # 按下：提示消失
+
+    def test_mouse_can_move_into_tip(self):
+        """往右移向提示框时斜着经过下一行先不换（停下来才换）；离开提交图后留一会儿，
+        移进提示框就一直留着，移出提示框才收起。"""
+        view, _ = self.make_view()
+        row_h = view.sizeHintForRow(0)
+        self.mouse(view, QEvent.Type.MouseMove, row_h // 2)
+        self.mouse(view, QEvent.Type.MouseMove, row_h + row_h // 2, x=120)     # 往右下斜着移到第 2 行
+        self.assertIn("commit 1", view.tip.text())
+        support.wait_until(lambda: "commit 2" in view.tip.text(), timeout=2)   # 在第 2 行停住：换过去
+
+        QApplication.sendEvent(view.viewport(), QEvent(QEvent.Type.Leave))    # 移出提交图：先留着
+        self.assertTrue(view.tip.isVisible())
+        p = QPointF(5, 5)
+        QApplication.sendEvent(view.tip, QEnterEvent(p, p, view.tip.mapToGlobal(p)))   # 移进提示框
+        QTest.qWait(TIP_GRACE_MS * 2)
+        self.assertTrue(view.tip.isVisible())
+        self.assertIn("commit 2", view.tip.text())
+        QApplication.sendEvent(view.tip, QEvent(QEvent.Type.Leave))           # 移出提示框：过一会儿收起
+        support.wait_until(lambda: not view.tip.isVisible(), timeout=2)
 
 
 if __name__ == "__main__":

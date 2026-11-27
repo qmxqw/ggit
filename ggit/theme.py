@@ -143,8 +143,19 @@ def lane_color(i: int) -> QColor:
 _STYLE = Template("""
 /* 悬停提示。Qt 还会把“边框 + 左内边距”再加一遍当作文字四周的留白，所以实际留白比这里写的大 */
 QToolTip { color: $TIP_TEXT; background: $TIP_BG; border: 1px solid $TIP_BORDER; padding: 2px 4px; }
-/* 提交图的悬停提示（自己做的提示框，贴在正文区左侧） */
-QLabel#commitTip { color: $TIP_TEXT; background: $TIP_BG; border: 1px solid $TIP_BORDER; padding: 8px 10px; }
+/* 提交图的悬停提示（自己做的提示框，贴在正文区左侧；能移进去选字，太高时在框里滚动） */
+QFrame#commitTip { background: $TIP_BG; border: 1px solid $TIP_BORDER; }
+QFrame#commitTip QWidget#qt_scrollarea_viewport { background: $TIP_BG; }
+QLabel#commitTipText { color: $TIP_TEXT; background: $TIP_BG; padding: 8px 10px;
+                       selection-background-color: $SELECTION; selection-color: $TIP_TITLE; }
+QFrame#commitTip QScrollBar:vertical { background: transparent; width: 10px; margin: 0px; border: none; }
+QFrame#commitTip QScrollBar::handle:vertical { background: rgba(190,190,190,60); min-height: 24px;
+                                               border-radius: 3px; margin: 2px; }
+QFrame#commitTip QScrollBar::handle:vertical:hover { background: rgba(210,210,210,100); }
+QFrame#commitTip QScrollBar::add-line:vertical, QFrame#commitTip QScrollBar::sub-line:vertical {
+    height: 0px; border: none; background: none; }
+QFrame#commitTip QScrollBar::add-page:vertical, QFrame#commitTip QScrollBar::sub-page:vertical {
+    background: transparent; }
 QTabBar::tab {
     padding: 6px 14px; margin-right: 2px;
     background: $BAR_BG; color: #b0b0b0;
@@ -220,7 +231,7 @@ def stylesheet(font_pt: int = FONT_DEFAULT) -> str:
         TEXT=TEXT, TEXT_BRIGHT=TEXT_BRIGHT, TEXT_HEADER=TEXT_HEADER, TEXT_MUTED=TEXT_MUTED,
         TEXT_DIM=TEXT_DIM, BAR_BG=BAR_BG, PANEL_BG=PANEL_BG, WINDOW_BG=WINDOW_BG, EDITOR_BG=EDITOR_BG,
         BORDER=BORDER, EDITOR_BORDER=EDITOR_BORDER, ACCENT=ACCENT, REF_TEXT=REF_TEXT,
-        TIP_BG=TIP_BG, TIP_BORDER=TIP_BORDER, TIP_TEXT=TIP_TEXT,
+        TIP_BG=TIP_BG, TIP_BORDER=TIP_BORDER, TIP_TEXT=TIP_TEXT, TIP_TITLE=TIP_TITLE, SELECTION=SELECTION,
         PLACEHOLDER_PT=font_pt + 1, EMPTY_PAGE_PT=font_pt + 2)
 
 

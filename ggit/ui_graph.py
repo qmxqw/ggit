@@ -7,17 +7,43 @@ import itertools
 import re
 from dataclasses import dataclass
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPalette, QPen
+from PySide6.QtCore import (
+    QAbstractListModel,
+    QEvent,
+    QModelIndex,
+    QObject,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QGuiApplication,
+    QKeyEvent,
+    QKeySequence,
+    QPainter,
+    QPalette,
+    QPen,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
     QLabel,
     QListView,
+    QScrollArea,
     QSplitter,
     QStyle,
     QStyledItemDelegate,
     QToolTip,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -33,13 +59,15 @@ LANE_W = 14
 PAD = 8
 GRAPH_MAX_W = 10 * LANE_W   # 分支线区域最宽这么多；线多时压窄列宽
 MIN_LANE_W = 5              # 列宽最窄压到这么多，再多的线才挤在最后一列
-TOOLTIP_BODY_LINES = 30     # 悬停提示里最多显示多少行提交正文
+TOOLTIP_BODY_LINES = 500    # 悬停提示里最多显示多少行提交正文：框里放不下的滚动着看，再多才截断（免得拖慢悬停）
 TOOLTIP_MAX_W = 560         # 悬停提示最宽多少（逻辑像素），更长的行在这个宽度内折行；行太长读着累
+TOOLTIP_MAX_H = 0.6         # 悬停提示最高占屏幕可用高度的多少，更高的内容在框里滚动
 TOOLTIP_GAP = 8             # 悬停提示里段落之间的间距
 TOOLTIP_ITEM_GAP = 3        # 列表项之间的间距（比折行的行距稍大，一眼分得清是新的一项）
 TOOLTIP_LINE_HEIGHT = 140   # 悬停提示的行高（%），比默认的松一点
 TOOLTIP_INDENT = 16         # 列表的悬挂缩进：项目符号那一列的宽度
 TIP_GAP = 4                 # 悬停提示和正文区左边的间隔
+TIP_GRACE_MS = 300          # 鼠标离开提交行 / 提示框后等这么久再收起或换内容：留时间把鼠标移进提示框
 FILE_INDENT = 22    # 文件行相对提交说明再缩进多少
 
 _LIST_ITEM = re.compile(r"^(\s*)([-*•]|\d{1,3}[.)])\s+(\S.*)$")       # “- 文字”“* 文字”“1. 文字”
@@ -518,25 +546,89 @@ class CommitDelegate(QStyledItemDelegate):
         painter.drawText(QPointF(g.text_x, mid + (fm.ascent() - fm.descent()) / 2.0), text)
 
 
-class CommitTip(QLabel):
+class CommitTip(QFrame):
     """提交图的悬停提示。QToolTip 只会出现在鼠标旁边、挡住提交图，所以自己做一个提示框：
-    贴在 git 树右边那一栏（正文区）的左侧，顶边和鼠标所在的行对齐。样式见 theme.py（#commitTip）。"""
+    贴在 git 树右边那一栏（正文区）的左侧，顶边和鼠标所在的行对齐。样式见 theme.py（#commitTip）。
+    鼠标可以移进来选文字（Ctrl+C 复制），内容太高时在框里滚动。不接受焦点：点它主窗口也一直是激活的。"""
+    hovered = Signal(bool)      # 鼠标移进（True）/ 移出（False）提示框
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent, Qt.WindowType.ToolTip)
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setObjectName("commitTip")
-        self.setTextFormat(Qt.TextFormat.RichText)
-        self.setWordWrap(True)
+        self.inside = False         # 鼠标在提示框里
+        self.label = QLabel()
+        self.label.setObjectName("commitTipText")
+        self.label.setTextFormat(Qt.TextFormat.RichText)
+        self.label.setWordWrap(True)
+        self.label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.label.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)    # Qt 自带的是英文菜单；复制用 Ctrl+C
+        self.area = QScrollArea()
+        self.area.setFrameShape(QFrame.Shape.NoFrame)
+        self.area.setWidgetResizable(True)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.area.setWidget(self.label)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.area)
+
+    def text(self) -> str:
+        return self.label.text()
 
     def show_at(self, text: str, x: int, top: int) -> None:
-        """左上角放在 (x, top)（全局坐标）；屏幕放不下就往左 / 往上挪。"""
-        self.setText(text)
-        self.adjustSize()
+        """左上角放在 (x, top)（全局坐标）；太高就限高、在框里滚动；屏幕放不下就往左 / 往上挪。"""
+        self.label.setText(text)
+        self.ensurePolished()
         screen = QGuiApplication.screenAt(QPoint(x, top)) or self.screen()
         area = screen.availableGeometry()
-        self.move(max(area.left(), min(x, area.right() + 1 - self.width())),
-                  max(area.top(), min(top, area.bottom() + 1 - self.height())))
+        hint, m = self.label.sizeHint(), self.contentsMargins()
+        w, h = hint.width() + m.left() + m.right(), hint.height() + m.top() + m.bottom()
+        max_h = int(area.height() * TOOLTIP_MAX_H)
+        if h > max_h:               # 放不下：限高，右边让出滚动条，文字不会被挤得重新折行
+            h = max_h
+            w += self.area.verticalScrollBar().sizeHint().width()
+        self.resize(w, h)
+        self.area.verticalScrollBar().setValue(0)
+        self.move(max(area.left(), min(x, area.right() + 1 - w)), max(area.top(), min(top, area.bottom() + 1 - h)))
         self.show()
+
+    def enterEvent(self, event):
+        self._set_inside(True)
+        self.hovered.emit(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._set_inside(False)
+        self.hovered.emit(False)
+        super().leaveEvent(event)
+
+    def hideEvent(self, event):
+        self._set_inside(False)
+        super().hideEvent(event)
+
+    def _set_inside(self, inside: bool) -> None:
+        # 选中文字后按 Ctrl+C：提示框不接受焦点，按键还是发给主窗口，所以鼠标在框里时在整个程序层面截下来
+        if inside == self.inside:
+            return
+        self.inside = inside
+        app = QGuiApplication.instance()
+        if app is not None:
+            (app.installEventFilter if inside else app.removeEventFilter)(self)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        kind = event.type()
+        if kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and isinstance(event, QKeyEvent) \
+                and event.matches(QKeySequence.StandardKey.Copy) and self.label.hasSelectedText():
+            if kind == QEvent.Type.KeyPress:        # ShortcutOverride 先接下来，免得被别处的 Ctrl+C 快捷键抢走
+                text = self.label.selectedText()
+                QGuiApplication.clipboard().setText(
+                    text.replace(" ", "\n").replace(" ", "\n").replace("\xa0", " "))
+            event.accept()
+            return True
+        return super().eventFilter(obj, event)
+
+
+_MODIFIER_KEYS = (Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta)
 
 
 class GraphView(QListView):
@@ -557,21 +649,62 @@ class GraphView(QListView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tip = CommitTip(self)
+        self.tip.hovered.connect(self._on_tip_hovered)
         self._last_hover_row = -1
+        self._hover_pos: QPoint | None = None   # 鼠标在视口里的位置；移出视口就是 None
+        # 离开提交行 / 视口 / 提示框后不马上收起或换内容，过一会儿再按鼠标所在的地方决定（_sync_tip）
+        self._tip_timer = QTimer(self)
+        self._tip_timer.setSingleShot(True)
+        self._tip_timer.setInterval(TIP_GRACE_MS)
+        self._tip_timer.timeout.connect(self._sync_tip)
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
-        idx = self.indexAt(event.position().toPoint())
-        row = idx.row() if idx.isValid() else -1
-        if row == self._last_hover_row:
+        pos = event.position().toPoint()
+        rightward = self._hover_pos is not None and pos.x() > self._hover_pos.x()
+        self._hover_pos = pos
+        idx = self.indexAt(pos)
+        if (idx.row() if idx.isValid() else -1) == self._last_hover_row:
+            self._tip_timer.stop()
             return
-        self._last_hover_row = row
+        if rightward and self._toward_tip(pos):
+            self._tip_timer.start()     # 正往右移向提示框、斜着经过了别的行：先不换，停下来还在这一行再换
+            return
+        self._tip_timer.stop()
+        self._show_tip(idx)
+
+    def _toward_tip(self, pos: QPoint) -> bool:
+        """提示框开着，鼠标在它的上下范围里：再往右就移进去了。"""
+        if not self.tip.isVisible():
+            return False
+        y = self.viewport().mapToGlobal(pos).y()
+        return self.tip.geometry().top() <= y <= self.tip.geometry().bottom()
+
+    def _show_tip(self, idx: QModelIndex) -> None:
+        self._last_hover_row = idx.row() if idx.isValid() else -1
         tip = self.model().data(idx, Qt.ItemDataRole.ToolTipRole) if idx.isValid() and self.model() else None
         if tip:     # 0 延迟弹出，不挡提交图：贴在正文区左侧，和这一行顶边对齐
             top = self.viewport().mapToGlobal(self.visualRect(idx).topLeft()).y()
             self.tip.show_at(tip, self._content_left() + TIP_GAP, top)
         else:
             self.tip.hide()
+
+    def _sync_tip(self) -> None:
+        """宽限时间到了：鼠标在提示框里就留着；回到提交图上就换成那一行的；都不在就收起。"""
+        if self.tip.inside:
+            return
+        if self._hover_pos is None:
+            self.hide_tip()
+            return
+        idx = self.indexAt(self._hover_pos)
+        if (idx.row() if idx.isValid() else -1) != self._last_hover_row or not self.tip.isVisible():
+            self._show_tip(idx)
+
+    def _on_tip_hovered(self, inside: bool) -> None:
+        if inside:
+            self._tip_timer.stop()
+        else:
+            self._tip_timer.start()
 
     def _content_left(self) -> int:
         """正文区左边的全局 x：沿父控件找到左右分栏，取 git 树右边那一栏的左边；不在分栏里就取列表的右边。"""
@@ -585,6 +718,7 @@ class GraphView(QListView):
         return self.mapToGlobal(QPoint(self.width(), 0)).x()
 
     def hide_tip(self) -> None:
+        self._tip_timer.stop()
         self._last_hover_row = -1
         self.tip.hide()
 
@@ -597,7 +731,8 @@ class GraphView(QListView):
         super().wheelEvent(event)
 
     def leaveEvent(self, event):
-        self.hide_tip()
+        self._hover_pos = None
+        self._tip_timer.start()         # 不马上收起：鼠标可能正往右移进提示框
         super().leaveEvent(event)
 
     def hideEvent(self, event):
@@ -614,11 +749,13 @@ class GraphView(QListView):
             # 屏蔽 Qt 系统默认 ~700ms 滞后 QHelpEvent，避免重复二次触发
             return True
         if event.type() == QEvent.Type.Leave:
-            self.hide_tip()
+            self._hover_pos = None
+            self._tip_timer.start()
         return super().viewportEvent(event)
 
     def keyPressEvent(self, event):
-        self.hide_tip()
+        if event.key() not in _MODIFIER_KEYS:   # 单按 Ctrl 不收起：可能要按 Ctrl+C 复制提示框里选中的字
+            self.hide_tip()
         idx = self.currentIndex()
         if idx.isValid():
             key = event.key()
