@@ -102,6 +102,18 @@ class ProjectViewTest(support.QtTestCase):
         self.assertFalse(gp.is_expanded(head))
         self.assertFalse(any(isinstance(it, FileRow) for it in gp.model.list.items))
 
+    def test_expand_many_files_does_not_jump(self):
+        r = init_repo(self.tmp.sub("many"))
+        for i in range(80):
+            write(r, f"f{i:02}.txt", "x\n")
+        big = commit(r, "many files")
+        gp = self.refreshed(self.make_view(r)).graph_panel
+        bar = gp.view.verticalScrollBar()
+        gp.expand(big)
+        support.wait_until(lambda: gp.is_expanded(big))
+        self.assertGreater(bar.maximum(), 0)        # 文件一屏放不下
+        self.assertEqual(bar.value(), 0)            # 不滚动：提交行留在原处，不跳到清单中间
+
     def test_only_one_list_has_a_selection(self):
         gp = self.refreshed().graph_panel
         gp.view.setCurrentIndex(gp.model.index(0, 0))      # 选中最新的提交

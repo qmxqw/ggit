@@ -399,8 +399,11 @@ class GraphPanel(QWidget):
             self.infoRequested.emit(commit_info_html(commit) + "<br>"
                                     + colored("这个提交没有文件改动。", theme.TEXT_DIM))
             return
-        last = self.model.index(self.model.index_of(oid).row() + len(files), 0)
-        self.view.scrollTo(last, QAbstractItemView.ScrollHint.EnsureVisible)    # 展开后让文件清单露出来
+        # 展开后让文件清单露出来；文件多到一屏放不下就不滚动，免得提交行被推出视口、停在清单中间
+        idx = self.model.index_of(oid)
+        last = self.model.index(idx.row() + len(files), 0)
+        if self.view.visualRect(last).bottom() - self.view.visualRect(idx).top() < self.view.viewport().height():
+            self.view.scrollTo(last, QAbstractItemView.ScrollHint.EnsureVisible)
 
     def _collapse(self, row: Row, select_commit: bool = False) -> None:
         oid = row.commit.oid
