@@ -42,6 +42,7 @@ ADDED_SOFT = "rgba(115,201,145,0.18)"    # 徽标底色：领先
 BEHIND_SOFT = "rgba(255,158,100,0.18)"   # 徽标底色：落后
 ERROR = "#f14c4c"
 REF_TEXT = "#7aa2f7"        # 说明栏里的分支 / 标签名
+REF_SOFT = "rgba(122,162,247,0.16)"     # 分支菜单里打勾那一项（当前所在 / 正在显示）的底色
 
 # 文件状态字母的颜色
 STATUS_COLORS = {"M": MODIFIED, "A": ADDED, "D": DELETED, "R": RENAMED,
@@ -196,6 +197,13 @@ QToolButton#branchButton {
 QToolButton#branchButton:hover { background: #44444c; border-color: $ACCENT; }
 QToolButton#branchButton::menu-indicator { image: none; }
 
+/* 提交图右上角：显示哪个分支 */
+QToolButton#scopeButton {
+    background: #333338; color: $TEXT; border: 1px solid #45454c; border-radius: 4px; padding: 2px 8px;
+}
+QToolButton#scopeButton:hover { border-color: $ACCENT; background: #3c3c44; }
+QToolButton#scopeButton::menu-indicator { image: none; }
+
 /* 状态行的 Fetch / Pull / Push、继续 / 中止 */
 QToolButton#syncButton {
     background: #333338; color: $TEXT; border: 1px solid #45454c; border-radius: 4px; padding: 2px 8px;
@@ -246,6 +254,7 @@ def branch_menu_css(font_px: int, padding_v: int) -> str:
             padding: {padding_v}px 18px; border-radius: 4px; color: #e0e0e0;
             font-size: {font_px}px; margin: 2px 4px;
         }}
+        QMenu#branchMenu::item:checked {{ background-color: {REF_SOFT}; color: {REF_TEXT}; }}
         QMenu#branchMenu::item:selected {{ background-color: {ACCENT}; color: {TEXT_BRIGHT}; }}
         QMenu#branchMenu::item:disabled {{
             color: #727278; font-weight: bold; padding: 6px 14px 2px 14px;

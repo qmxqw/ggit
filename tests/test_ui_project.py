@@ -149,21 +149,52 @@ class ProjectViewTest(support.QtTestCase):
         support.wait_until(lambda: not menu.loading and bool(menu.branches()))
         self.assertEqual([b.name for b in menu.branches()], ["main", "feature"])     # 当前分支排第一
         menu.rebuild()
-        texts = [a.text() for a in menu.actions()]
-        self.assertIn("显示全部分支", texts[0])
-        self.assertTrue(menu.actions()[0].isChecked())
-
-        next(a for a in menu.actions() if "feature" in a.text()).trigger()
-        self.assertEqual(gp.scope, "ref:refs/heads/feature")
-        self.assertEqual(gp.scope_combo.currentText(), "只看：feature")
-        support.wait_until(lambda: not gp.loading)
-        menu.rebuild()                          # 打勾的换成了 feature
-        self.assertFalse(menu.actions()[0].isChecked())
-        checked = [a.text() for a in menu.actions() if a.isChecked()]
+        checked = [a.text() for a in menu.actions() if a.isChecked()]      # 当前分支打勾
         self.assertEqual(len(checked), 1)
-        self.assertTrue(checked[0].startswith("⎇  feature"))
+        self.assertTrue(checked[0].startswith("⎇  main"))
 
-        menu.actions()[0].trigger()
+        requested = []                          # 左键点分支 = 切换过去
+        menu.branchActionRequested.connect(lambda op, b: requested.append((op, b.name)))
+        next(a for a in menu.actions() if "feature" in a.text()).trigger()
+        self.assertEqual(requested, [("switch", "feature")])
+        self.assertEqual(gp.scope, gitcore.SCOPE_ALL)       # 提交图的显示范围不受影响
+
+    def test_graph_scope_menu_lists_all_branches(self):
+        self.refreshed()
+        gp = self.view.graph_panel
+        self.assertEqual(gp.scope_btn.text(), "全部分支 ▾")
+        gp.scope_menu.aboutToShow.emit()
+        acts = [a for a in gp.scope_menu.actions() if a.isCheckable()]
+        self.assertIn("全部分支", acts[0].text())
+        self.assertEqual([a.text().split()[-1] for a in acts[1:]], ["main", "feature"])     # 当前分支排第一
+        self.assertEqual([a.isChecked() for a in acts], [True, False, False])
+
+        acts[2].trigger()                       # 只看 feature
+        self.assertEqual(gp.scope, "ref:refs/heads/feature")
+        self.assertEqual(gp.scope_btn.text(), "⎇ feature ▾")
+        support.wait_until(lambda: not gp.loading)
+        gp.scope_menu.aboutToShow.emit()
+        checked = [a.text() for a in gp.scope_menu.actions() if a.isChecked()]
+        self.assertEqual(len(checked), 1)
+        self.assertTrue(checked[0].endswith("feature"))
+
+    def test_graph_follows_switched_branch(self):
+        repo = init_repo(self.tmp.sub("follow"))
+        write(repo, "x.txt", "x\n")
+        commit(repo, "c1")
+        git(repo, "branch", "topic")
+        view = self.refreshed(self.make_view(repo))
+        gp = view.graph_panel
+        self.assertEqual(gp.scope, gitcore.SCOPE_ALL)
+        git(repo, "switch", "topic")
+        view.refresh(force=True)
+        support.wait_until(lambda: gp.scope == "ref:refs/heads/topic")
+        self.assertEqual(gp.scope_btn.text(), "⎇ topic ▾")
+        support.wait_until(lambda: not gp.loading)
+
+        gp.choose_branch(gitcore.SCOPE_ALL)     # 之后仍然可以手动换回去，刷新也不会被改掉
+        view.refresh(force=True)
+        support.wait_until(lambda: not gp.loading)
         self.assertEqual(gp.scope, gitcore.SCOPE_ALL)
 
     def test_deleted_branch_falls_back_to_all(self):
@@ -179,7 +210,7 @@ class ProjectViewTest(support.QtTestCase):
         git(repo, "branch", "-D", "doomed")
         view.refresh(force=True)
         support.wait_until(lambda: view.graph_panel.scope == gitcore.SCOPE_ALL)
-        self.assertEqual(view.graph_panel.scope_combo.count(), 2)          # “只看”那一项也去掉了
+        self.assertEqual(view.graph_panel.scope_btn.text(), "全部分支 ▾")
         self.assertIn("已不存在", view.info.text())
 
     # ---------------------------------------------------------------- file 模式

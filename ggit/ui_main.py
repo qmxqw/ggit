@@ -227,7 +227,7 @@ class MainWindow(QMainWindow):
         self._act(v, "上一处改动", "F3", lambda: self._goto_change(False))
         self._act(v, "下一处改动", "F4", lambda: self._goto_change(True))
         v.addSeparator()
-        self._act(v, "分支列表…（所有本地 / 远端分支）", "Ctrl+B", self.branch_picker)
+        self._act(v, "切换分支…（所有本地 / 远端分支）", "Ctrl+B", self.branch_picker)
         self._act(v, "查看文件历史…（搜索文件）", "Ctrl+F", self.file_search)
         v.addSeparator()
         self._act(v, "关闭当前文档", "Ctrl+W", lambda: self._docs(lambda d: d.close_current()))
@@ -759,7 +759,7 @@ class MainWindow(QMainWindow):
             f"<b>ggit {__version__}</b><br>多项目 Git 查看与操作工具。<br><br>"
             "显示 / 隐藏（全局）：Alt+G<br>切换 git / 文件工作模式：Alt+F<br>"
             "切换项目：Ctrl+1…0 / Ctrl+Tab / Ctrl+P<br>刷新：F5<br>"
-            "分支列表：Ctrl+B（或点左上角的分支名）<br>文件历史：Ctrl+F<br>"
+            "切换分支：Ctrl+B（或点左上角的分支名）<br>文件历史：Ctrl+F<br>"
             "切换 diff 模式：Alt+D<br>上一处 / 下一处改动：F3 / F4<br>"
             "关闭文档：Ctrl+W<br><br>Fetch / Pull / Push：Ctrl+Shift+F / L / K<br>"
             "提交：Ctrl+K（说明框里 Ctrl+Enter 提交）<br>命令面板：Ctrl+`")

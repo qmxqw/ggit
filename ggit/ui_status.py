@@ -1,6 +1,6 @@
 """项目页面左上角的状态行。
 
-  第 1 行：分支按钮（点开是分支列表）+ 同步徽标（↑ 领先 / ↓ 落后 / 已同步 / 本地独有）+ Fetch / Pull / Push 按钮
+  第 1 行：分支按钮（点开是分支列表，点一个分支就切换过去）+ 同步徽标（↑ 领先 / ↓ 落后 / 已同步 / 本地独有）+ Fetch / Pull / Push 按钮
   第 2 行：上游分支、上次 fetch 时间、本地 / 远端分支数
   第 3 行（只在合并 / 变基停在冲突上时出现）：进行中的操作、冲突数、“继续”“中止”按钮
 """
@@ -48,7 +48,7 @@ class ProjectStatusBar(QFrame):
         self.branch_btn.setObjectName("branchButton")
         self.branch_btn.setText("⎇ … ▾")
         self.branch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.branch_btn.setToolTip("点击展开分支列表切换查看（本地 / 远端）  (Ctrl+B)")
+        self.branch_btn.setToolTip("切换分支：点开列表选一个分支（远端分支会检出成本地分支）；右键分支可合并、变基、删除  (Ctrl+B)")
         self.branch_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         r1.addWidget(self.branch_btn)
         self.sync_badge = QLabel()
@@ -159,7 +159,7 @@ class ProjectStatusBar(QFrame):
         if s.last_fetch:
             tip.append(f"上次 fetch：{fmt_time(s.last_fetch)}")
         tip.append(f"统计：本地 {n_local} 个分支，远端 {n_remote} 个分支")
-        tip.append("提示：按 F5 刷新状态；Ctrl+B 查看分支列表")
+        tip.append("提示：按 F5 刷新状态；Ctrl+B 切换分支")
         self.sync_badge.setToolTip("\n".join(tip))
         self.meta.setToolTip("\n".join(tip))
 

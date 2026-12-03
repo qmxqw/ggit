@@ -144,8 +144,6 @@ class ProjectView(QWidget):
         self.graph_panel.infoRequested.connect(self.info.setText)
         self.graph_panel.filesLoaded.connect(self._on_commit_files_loaded)
         self.graph_panel.loadFailed.connect(self.status.show_problem)
-        self.graph_panel.scopeChanged.connect(self.branch_menu.set_scope)
-        self.branch_menu.scopeChosen.connect(self._on_branch_chosen)
         self.history.entryActivated.connect(self._on_history_entry)
         self.history.closeRequested.connect(self.close_history)
 
@@ -284,10 +282,6 @@ class ProjectView(QWidget):
     def open_branch_picker(self) -> None:
         """展开分支下拉列表（Ctrl+B）。"""
         self.status.show_branch_menu()
-
-    def _on_branch_chosen(self, value: str) -> None:
-        self.close_history()
-        self.graph_panel.choose_branch(value)
 
     def show_history(self, path: str) -> None:
         self.left_stack.setCurrentIndex(1)

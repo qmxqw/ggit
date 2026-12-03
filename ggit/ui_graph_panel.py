@@ -1,6 +1,6 @@
 """“图形”面板：提交图。
 
-  * 右上角的下拉框选显示范围：全部分支 / 当前分支 / 只看某个分支（从分支列表里选）
+  * 右上角的分支菜单选显示范围：全部分支，或只看某一个分支；切换分支后自动跟到新分支
   * 每次读 LOG_PAGE 个提交，滚到底部自动接着读
   * 点提交行就地展开它修改的文件，再点一次收起；点文件行请求打开它的 diff
   * 提交行右键：新建分支 / 标签、切换到它上面的分支、检出、拣选、撤销、把当前分支重置到这里
@@ -10,21 +10,29 @@ from __future__ import annotations
 import html
 import time
 
-from PySide6.QtCore import QModelIndex, QPoint, QTimer, Signal
+from PySide6.QtCore import QModelIndex, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QMenu, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QMenu, QToolButton, QVBoxLayout, QWidget
 
 from . import gitcore, theme
 from .async_runner import AsyncRunner
 from .gitcore import Commit, CommitFile, Snapshot
 from .graph import GraphLayout
 from .items import FileRow, Row
+from .ui_branches import style_branch_menu
 from .ui_common import colored, commit_info_html, section_header
 from .ui_graph import CommitModel, GraphView
 from .utils import LruCache
 
 FILES_CACHE_MAX = 300           # 最多缓存这么多个提交的文件列表（提交不可变，缓存永远有效）
-_ONLY_INDEX = 2                 # 下拉框里“只看：某分支”那一项的位置
+
+
+def _short_ref(ref: str) -> str:
+    """refs/heads/main → main，refs/remotes/origin/x → origin/x。"""
+    for prefix in ("refs/heads/", "refs/remotes/"):
+        if ref.startswith(prefix):
+            return ref[len(prefix):]
+    return ref
 
 
 class GraphPanel(QWidget):
@@ -44,8 +52,7 @@ class GraphPanel(QWidget):
         self._alive = True
         self._snap: Snapshot | None = None
         self._fp: str | None = None             # 引用指纹：没变就不重新加载提交图
-        self._scope = gitcore.SCOPE_ALL         # 默认显示所有本地 / 远端分支和标签
-        self._scope_ref: str | None = None      # “只看某个分支”时的完整引用名
+        self._scope = gitcore.SCOPE_ALL         # 默认显示所有本地 / 远端分支和标签；"ref:完整引用名" = 只看这个分支
         self._layout = GraphLayout()
         self._gen = 0                           # 加载序号：只接受最新一次的结果
         self._task: int | None = None
@@ -60,11 +67,18 @@ class GraphPanel(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         hdr, _, hl = section_header("图形")
-        self.scope_combo = QComboBox()
-        self.scope_combo.addItems(["全部分支", "当前分支"])
-        self.scope_combo.setToolTip("全部分支：所有本地分支、远端分支和标签；当前分支：当前分支及其远端对应分支；\n"
-                                    "也可以点左上角的分支名，选一个分支只看它的历史")
-        hl.addWidget(self.scope_combo)
+        self.scope_btn = QToolButton()
+        self.scope_btn.setObjectName("scopeButton")
+        self.scope_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.scope_btn.setToolTip("提交图显示哪些分支：全部分支，或只看某一个分支（随时可以换）\n"
+                                  "左上角切换分支后，这里自动跟到新分支")
+        self.scope_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.scope_menu = QMenu(self.scope_btn)
+        self.scope_menu.setObjectName("branchMenu")
+        self.scope_menu.aboutToShow.connect(self._rebuild_scope_menu)
+        self.scope_btn.setMenu(self.scope_menu)
+        self._update_scope_button()
+        hl.addWidget(self.scope_btn)
         lay.addWidget(hdr)
         self.model = CommitModel(self)
         self.view = GraphView()
@@ -76,7 +90,6 @@ class GraphPanel(QWidget):
         self.view.expandRequested.connect(self._on_expand_requested)
         self.view.customContextMenuRequested.connect(self._menu)
         self.model.moreRequested.connect(self.load_more)
-        self.scope_combo.currentIndexChanged.connect(self._on_scope_index)
 
     # ================================================================ 对外接口
     @property
@@ -85,19 +98,20 @@ class GraphPanel(QWidget):
 
     def set_snapshot(self, snap: Snapshot, force: bool = False) -> bool:
         """项目状态刷新了。引用有变化（或 force）就重新加载提交图；返回是否重新加载了。"""
-        first = self._snap is None
+        prev = self._snap
+        first = prev is None
         self._snap = snap
         self.model.head_oid = snap.status.head_oid
         self.view.viewport().update()
-        if self._scope.startswith("ref:") and self._scope[4:] not in snap.refs:
+        branch = snap.status.branch
+        if (prev is not None and branch and branch != prev.status.branch
+                and f"refs/heads/{branch}" in snap.refs):
+            # 切换了分支（左上角或别处）：提交图跟到新分支
+            self._set_scope(f"ref:refs/heads/{branch}")
+            force = True
+        elif self._scope.startswith("ref:") and self._scope[4:] not in snap.refs:
             # “只看”的那个分支已经被删掉了：回到全部分支，免得提交图一直报错
-            gone = self._scope_ref or ""
-            self._scope_ref = None
-            self.scope_combo.blockSignals(True)
-            self.scope_combo.setCurrentIndex(0)
-            if self.scope_combo.count() > _ONLY_INDEX:
-                self.scope_combo.removeItem(_ONLY_INDEX)
-            self.scope_combo.blockSignals(False)
+            gone = _short_ref(self._scope[4:])
             self._set_scope(gitcore.SCOPE_ALL)
             self.infoRequested.emit(colored(f"分支 {html.escape(gone)} 已不存在，已切回“全部分支”。", theme.TEXT_DIM))
             force = True
@@ -108,21 +122,10 @@ class GraphPanel(QWidget):
         return False
 
     def choose_branch(self, value: str) -> None:
-        """从分支列表里选了一项：gitcore.SCOPE_ALL，或要单独查看的分支的完整引用名。"""
-        if value == gitcore.SCOPE_ALL:
-            self.scope_combo.setCurrentIndex(0)
-            return
-        self._scope_ref = value
-        short = value.replace("refs/heads/", "", 1).replace("refs/remotes/", "", 1)
-        label = f"只看：{short}"
-        if self.scope_combo.count() <= _ONLY_INDEX:
-            self.scope_combo.addItem(label)
-        else:
-            self.scope_combo.setItemText(_ONLY_INDEX, label)
-        if self.scope_combo.currentIndex() == _ONLY_INDEX:
-            self._on_scope_index(_ONLY_INDEX)          # 已经在“只看”：换了一个分支，手动重新加载
-        else:
-            self.scope_combo.setCurrentIndex(_ONLY_INDEX)
+        """只看某个分支：gitcore.SCOPE_ALL（回到全部分支），或要单独查看的分支的完整引用名。"""
+        self._set_scope(value if value == gitcore.SCOPE_ALL else "ref:" + value)
+        if self._snap is not None:
+            self._reload()
 
     def commit_count(self) -> int:
         """已经加载的提交数（不含展开出来的文件行）。"""
@@ -178,6 +181,7 @@ class GraphPanel(QWidget):
 
     def apply_font_size(self) -> None:
         """全局字号变了：按新的行高重新排版。"""
+        self._update_scope_button()
         self.model.layoutChanged.emit()
         self.view.viewport().update()
 
@@ -188,17 +192,41 @@ class GraphPanel(QWidget):
     # ================================================================ 加载提交图
     def _set_scope(self, scope: str) -> None:
         self._scope = scope
+        self._update_scope_button()
         self.scopeChanged.emit(scope)
 
-    def _on_scope_index(self, idx: int) -> None:
-        if idx == 0:
-            self._set_scope(gitcore.SCOPE_ALL)
-        elif idx == 1:
-            self._set_scope(gitcore.SCOPE_AUTO)
+    def _update_scope_button(self) -> None:
+        if self._scope.startswith("ref:"):
+            ref = self._scope[4:]
+            icon = theme.CLOUD if ref.startswith("refs/remotes/") else "⎇"
+            text = f"{icon} {_short_ref(ref)}"
         else:
-            self._set_scope("ref:" + (self._scope_ref or ""))
-        if self._snap is not None:
-            self._reload()
+            text = "全部分支"
+        self.scope_btn.setFont(theme.with_icon_font(QApplication.font()))     # 远端分支前面的云朵图标
+        self.scope_btn.setText(text + " ▾")
+
+    def _rebuild_scope_menu(self) -> None:
+        """右上角的分支菜单：全部分支 + 所有本地 / 远端分支，正在显示的那一项打勾高亮。"""
+        m = self.scope_menu
+        style_branch_menu(m)
+        m.clear()
+        self._add_scope_item("★  全部分支（本地 + 远端 + 标签）", gitcore.SCOPE_ALL)
+        refs = self._snap.refs if self._snap else {}
+        head = f"refs/heads/{self._snap.status.branch}" if self._snap and self._snap.status.branch else ""
+        local = sorted((r for r in refs if r.startswith("refs/heads/")), key=lambda r: (r != head, r.lower()))
+        remote = sorted((r for r in refs if r.startswith("refs/remotes/") and not r.endswith("/HEAD")), key=str.lower)
+        for title, group, icon in (("── 本地分支 ──", local, "⎇"), ("── 远端分支 ──", remote, theme.CLOUD)):
+            if group:
+                m.addSeparator()
+                m.addAction(title).setEnabled(False)
+                for r in group:
+                    self._add_scope_item(f"{icon}  {_short_ref(r)}", r)
+
+    def _add_scope_item(self, text: str, value: str) -> None:
+        act = self.scope_menu.addAction(text)
+        act.setCheckable(True)
+        act.setChecked(self._scope == (value if value == gitcore.SCOPE_ALL else "ref:" + value))
+        act.triggered.connect(lambda _=False, v=value: self.choose_branch(v))
 
     def _cancel_task(self) -> None:
         if self._task is not None:
