@@ -52,7 +52,7 @@ from .gitcore import Commit, Ref
 from .graph import lane_metrics
 from .items import FileRow, ItemList
 from .ui_common import colored
-from .utils import ago, fmt_time
+from .utils import LruCache, ago, fmt_time
 
 ROW_H = 26
 LANE_W = 14
@@ -69,6 +69,7 @@ TOOLTIP_INDENT = 16         # 列表的悬挂缩进：项目符号那一列的�
 TIP_GAP = 4                 # 悬停提示和正文区左边的间隔
 TIP_GRACE_MS = 300          # 鼠标离开提交行 / 提示框后等这么久再收起或换内容：留时间把鼠标移进提示框
 FILE_INDENT = 22    # 文件行相对提交说明再缩进多少
+STATS_CACHE_MAX = 2000      # 悬停提示里的行数统计最多记住多少个提交的
 
 _LIST_ITEM = re.compile(r"^(\s*)([-*•]|\d{1,3}[.)])\s+(\S.*)$")       # “- 文字”“* 文字”“1. 文字”
 _TRAILER = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+:\s")   # Co-Authored-By: / Signed-off-by: 这类尾注
@@ -76,7 +77,8 @@ _CODE = re.compile(r"`([^`]+)`")
 _EMAIL = re.compile(r"&lt;([^\s&]+@[^\s&]+)&gt;")                     # 转义过的 <邮箱>
 
 
-def _tooltip(item) -> str:
+def _tooltip(item, stat: tuple[int, int] | None = None) -> str:
+    """stat：提交改了多少行 (增加, 删除)，显示在时间后面；还没读到就是 None。"""
     if isinstance(item, FileRow):
         f = item.file
         return f"<p style='white-space:pre'>{html.escape(f.path)}" + \
@@ -89,10 +91,14 @@ def _tooltip(item) -> str:
 
     when, stamp = ago(c.time), fmt_time(c.time)
     stamp = "" if when == stamp else f"（{stamp}）"     # 两个月以前的提交，ago() 给的就是日期
+    lines, lines_html = "", ""
+    if stat and any(stat):          # 时间后面：这个提交增删了多少行
+        lines = f"  +{stat[0]} −{stat[1]}"
+        lines_html = "  " + colored(f"+{stat[0]}", theme.ADDED) + " " + colored(f"−{stat[1]}", theme.DELETED)
     s = _para(colored(html.escape(c.author), theme.TIP_LINK) + colored(f" · {when}", theme.TIP_TEXT)
-              + colored(stamp, theme.TIP_TEXT_DIM), 0)
+              + colored(stamp, theme.TIP_TEXT_DIM) + lines_html, 0)
     s += _para(_inline(c.subject), TOOLTIP_GAP // 2, theme.TIP_TITLE)
-    measure += [(0, f"{c.author} · {when}{stamp}"), (0, c.subject)]
+    measure += [(0, f"{c.author} · {when}{stamp}{lines}"), (0, c.subject)]
 
     body = c.body.split("\n") if c.body else []     # 多行的提交说明：标题下面接着显示正文，最多 TOOLTIP_BODY_LINES 行
     s += _body_html(body[:TOOLTIP_BODY_LINES], fm, measure)
@@ -242,6 +248,7 @@ class CommitModel(QAbstractListModel):
         self.list = ItemList()
         self.more = False
         self.head_oid = ""
+        self.stats: LruCache[str, tuple[int, int]] = LruCache(STATS_CACHE_MAX)    # 提交 id -> (增加, 删除) 行数
 
     @property
     def lanes(self) -> int:
@@ -259,7 +266,7 @@ class CommitModel(QAbstractListModel):
         if role == Qt.ItemDataRole.DisplayRole:
             return item.file.path if isinstance(item, FileRow) else item.commit.subject
         if role == Qt.ItemDataRole.ToolTipRole:
-            return _tooltip(item)
+            return _tooltip(item, None if isinstance(item, FileRow) else self.stats.peek(item.commit.oid))
         return None
 
     def canFetchMore(self, parent=QModelIndex()):
@@ -578,6 +585,19 @@ class CommitTip(QFrame):
     def show_at(self, text: str, x: int, top: int) -> None:
         """左上角放在 (x, top)（全局坐标）；太高就限高、在框里滚动；屏幕放不下就往左 / 往上挪。"""
         self.label.setText(text)
+        self._place(x, top)
+        self.area.verticalScrollBar().setValue(0)
+        self.show()
+
+    def set_text(self, text: str) -> None:
+        """就地换内容（比如行数统计读回来了）：位置和滚动位置不动，大小跟着内容变。"""
+        bar = self.area.verticalScrollBar()
+        scroll = bar.value()
+        self.label.setText(text)
+        self._place(self.x(), self.y())
+        bar.setValue(scroll)
+
+    def _place(self, x: int, top: int) -> None:
         self.ensurePolished()
         screen = QGuiApplication.screenAt(QPoint(x, top)) or self.screen()
         area = screen.availableGeometry()
@@ -588,9 +608,7 @@ class CommitTip(QFrame):
             h = max_h
             w += self.area.verticalScrollBar().sizeHint().width()
         self.resize(w, h)
-        self.area.verticalScrollBar().setValue(0)
         self.move(max(area.left(), min(x, area.right() + 1 - w)), max(area.top(), min(top, area.bottom() + 1 - h)))
-        self.show()
 
     def enterEvent(self, event):
         self._set_inside(True)
@@ -634,6 +652,7 @@ _MODIFIER_KEYS = (Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.K
 class GraphView(QListView):
     # 键盘 / 点击请求展开或收起：mode = 1 展开，-1 收起，0 切换
     expandRequested = Signal(QModelIndex, int)
+    tipShown = Signal(QModelIndex)      # 弹出了这一行的悬停提示（面板据此在后台读行数统计）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -686,8 +705,18 @@ class GraphView(QListView):
         if tip:     # 0 延迟弹出，不挡提交图：贴在正文区左侧，和这一行顶边对齐
             top = self.viewport().mapToGlobal(self.visualRect(idx).topLeft()).y()
             self.tip.show_at(tip, self._content_left() + TIP_GAP, top)
+            self.tipShown.emit(idx)
         else:
             self.tip.hide()
+
+    def refresh_tip(self) -> None:
+        """提示内容可能变了（行数统计读回来了）：开着的提示框就地换成最新的。"""
+        model = self.model()
+        if not self.tip.isVisible() or self._last_hover_row < 0 or model is None:
+            return
+        tip = model.data(model.index(self._last_hover_row, 0), Qt.ItemDataRole.ToolTipRole)
+        if tip and tip != self.tip.text():
+            self.tip.set_text(tip)
 
     def _sync_tip(self) -> None:
         """宽限时间到了：鼠标在提示框里就留着；回到提交图上就换成那一行的；都不在就收起。"""

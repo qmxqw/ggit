@@ -554,6 +554,24 @@ def get_commit_files(repo: str, oid: str) -> list:
     return parse_name_status_z(out)
 
 
+def parse_numstat(data: bytes) -> tuple[int, int]:
+    """把 --numstat 的输出（每行“增加\\t删除\\t路径”）加起来：(增加行数, 删除行数)。二进制文件（“-\\t-”）不计。"""
+    added = deleted = 0
+    for line in data.split(b"\n"):
+        parts = line.split(b"\t", 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            added += int(parts[0])
+            deleted += int(parts[1])
+    return added, deleted
+
+
+def get_commit_stat(repo: str, oid: str) -> tuple[int, int]:
+    """提交改了多少行：(增加, 删除)。合并提交相对第一个父提交，和文件列表一致。"""
+    out = run_git(repo, ["show", "--first-parent", "--format=", "--numstat", "-M",
+                         "--no-color", "--no-ext-diff", "--no-textconv", oid, "--"])
+    return parse_numstat(out)
+
+
 # --------------------------------------------------------------------------
 # diff
 # --------------------------------------------------------------------------

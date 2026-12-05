@@ -130,6 +130,12 @@ class CoreTest(unittest.TestCase):
         merge = gitcore.get_commit_files(self.repo, self.merge)       # 相对第一个父提交
         self.assertEqual([(f.status, f.path) for f in merge], [("M", "a.txt")])
 
+    def test_commit_stat(self):
+        self.assertEqual(gitcore.get_commit_stat(self.repo, self.root), (5, 0))
+        self.assertEqual(gitcore.get_commit_stat(self.repo, self.merge), (1, 1))    # 相对第一个父提交
+        self.assertEqual(gitcore.get_commit_stat(self.repo, self.rename), (1, 0))   # 重命名不算整个文件
+        self.assertEqual(gitcore.parse_numstat(b"3\t1\ta.txt\n-\t-\timg.png\n"), (3, 1))   # 二进制不计
+
     def test_commit_diff_root_gbk(self):
         fd = gitcore.get_commit_diff(self.repo, self.root, ["gbk.txt"])
         texts = [ln.text for ln in fd.lines if ln.kind == "add"]

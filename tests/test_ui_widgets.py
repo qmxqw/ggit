@@ -157,11 +157,23 @@ class StatusBarTest(support.QtTestCase):
 
 
 class CommitTooltipTest(support.QtTestCase):
-    def tooltip(self, commit):
+    def tooltip(self, commit, stat=None):
         model = CommitModel()
         self.addCleanup(model.deleteLater)
         model.reset([Row(commit, GraphRow(col=0, color=0))], head_oid="", more=False)
+        if stat is not None:
+            model.stats.put(commit.oid, stat)
         return model.data(model.index(0, 0), Qt.ItemDataRole.ToolTipRole)
+
+    def test_line_stat_after_time(self):
+        """读到行数统计后，第一行时间后面显示增删了多少行（绿色 / 红色）；没读到就不显示。"""
+        c = Commit("1" * 40, [], "alice", 1000, [], "标题")
+        self.assertNotIn("+12", self.tooltip(c))
+        doc = self.doc(self.tooltip(c, (12, 3)))     # 文档要留着：光标不会让它活下来
+        first = doc.find("alice").block().text()
+        self.assertTrue(first.endswith("+12 −3"), first)
+        self.assertEqual(self.color_of(self.tooltip(c, (12, 3)), "+12"), theme.ADDED)
+        self.assertEqual(self.color_of(self.tooltip(c, (12, 3)), "−3"), theme.DELETED)
 
     @staticmethod
     def width_of(tip):

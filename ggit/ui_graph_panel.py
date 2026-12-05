@@ -25,6 +25,7 @@ from .ui_graph import CommitModel, GraphView
 from .utils import LruCache
 
 FILES_CACHE_MAX = 300           # 最多缓存这么多个提交的文件列表（提交不可变，缓存永远有效）
+STAT_DELAY_MS = 150             # 悬停提示在一个提交上停这么久，才去读它改了多少行
 
 
 def _short_ref(ref: str) -> str:
@@ -62,6 +63,12 @@ class GraphPanel(QWidget):
         self._files_loading: set[str] = set()
         self._sel: tuple[str, str | None] | None = None    # 选中的 (提交 id, 文件路径或 None)
         self._last_toggle = ("", 0.0)
+        self._stat_oid = ""                     # 正在后台读行数统计的提交
+        self._stat_task: int | None = None
+        self._stat_timer = QTimer(self)
+        self._stat_timer.setSingleShot(True)
+        self._stat_timer.setInterval(STAT_DELAY_MS)
+        self._stat_timer.timeout.connect(self._load_stat)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -88,6 +95,7 @@ class GraphPanel(QWidget):
         self.view.selectionModel().currentChanged.connect(self._on_current)
         self.view.clicked.connect(self._on_clicked)
         self.view.expandRequested.connect(self._on_expand_requested)
+        self.view.tipShown.connect(self._on_tip_shown)
         self.view.customContextMenuRequested.connect(self._menu)
         self.model.moreRequested.connect(self.load_more)
 
@@ -188,6 +196,39 @@ class GraphPanel(QWidget):
     def dispose(self) -> None:
         self._alive = False
         self._cancel_task()
+        self._stat_timer.stop()
+        self._runner.cancel(self._stat_task)
+
+    # ================================================================ 悬停提示里的行数统计
+    def _on_tip_shown(self, idx: QModelIndex) -> None:
+        """弹出了某个提交的悬停提示：还不知道它改了多少行，就等提示在这一行停一会儿再到后台读。
+        鼠标扫过一串提交时不起 git 进程，也不会在移动中途因为补行数把提示框再排版一遍。换行就取消上一个。"""
+        row = self.model.row_at(idx.row())
+        oid = row.commit.oid if isinstance(row, Row) else ""
+        if oid == self._stat_oid:       # 正在等 / 正在读的就是它
+            return
+        self._runner.cancel(self._stat_task)
+        self._stat_task = None
+        self._stat_oid = oid if oid and self.model.stats.peek(oid) is None else ""
+        if self._stat_oid:
+            self._stat_timer.start()
+        else:
+            self._stat_timer.stop()
+
+    def _load_stat(self) -> None:
+        oid, repo = self._stat_oid, self._repo
+        if oid and self._alive:
+            self._stat_task = self._runner.submit(lambda: gitcore.get_commit_stat(repo, oid),
+                                                  lambda st: self._on_stat(oid, st),
+                                                  lambda _e: self._on_stat(oid, None))
+
+    def _on_stat(self, oid: str, stat: tuple[int, int] | None) -> None:
+        if oid == self._stat_oid:
+            self._stat_oid, self._stat_task = "", None
+        if not self._alive or stat is None:     # 读不出来就不显示，不打扰
+            return
+        self.model.stats.put(oid, stat)
+        self.view.refresh_tip()
 
     # ================================================================ 加载提交图
     def _set_scope(self, scope: str) -> None:
