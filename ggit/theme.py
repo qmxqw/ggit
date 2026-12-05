@@ -81,7 +81,10 @@ NAV_KEY_BG = "#4a4a50"      # 快捷键序号的底色（当前项目用 ACCENT�
 # ---------------------------------------------------------------- 提交图
 LANE_COLORS = ["#4fc1ff", "#c586c0", "#dcdcaa", "#4ec9b0",
                "#ce9178", "#9cdcfe", "#b5cea8", "#d7ba7d"]
-ROW_HOVER = QColor(255, 255, 255, 20)
+# 悬停 / 正在看提示的那一行：淡淡的蓝底 + 左边一道蓝条 + 稍亮的字（和提示框的标题、链接同一套颜色）
+ROW_HOVER = mix(QColor(EDITOR_BG), QColor(TIP_LINK), 0.15)    # 实色：提交节点外圈的描边也用它
+ROW_HOVER_BAR = TIP_LINK
+ROW_HOVER_TEXT = TIP_TITLE
 FILE_ICON = TEXT_DIM
 FILE_ICON_SELECTED = "#dddddd"
 

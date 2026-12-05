@@ -390,27 +390,34 @@ class CommitDelegate(QStyledItemDelegate):
         model = index.model()
         rect = option.rect
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        # 悬停提示开着时，高亮的是提示框对应的那一行：鼠标移进提示框、或斜着经过别的行时也一眼看得出在看哪个提交
+        tip_row = self.parent().tip_row()
+        hovered = not selected and (index.row() == tip_row if tip_row is not None
+                                    else bool(option.state & QStyle.StateFlag.State_MouseOver))
         palette = option.palette
         # 窗口不在前台时选中行用灰色（和其它列表一样；QListView 交给代理的调色板总是“前台”那一组）
         active = bool(option.state & QStyle.StateFlag.State_Active)
         cg = QPalette.ColorGroup.Active if active else QPalette.ColorGroup.Inactive
-        bg = palette.color(cg, QPalette.ColorRole.Highlight) if selected else palette.color(QPalette.ColorRole.Base)
+        bg = (palette.color(cg, QPalette.ColorRole.Highlight) if selected
+              else theme.ROW_HOVER if hovered else palette.color(QPalette.ColorRole.Base))
 
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setClipRect(rect)
-        if selected:
+        if selected or hovered:
             painter.fillRect(rect, bg)
-        elif hovered:
-            painter.fillRect(rect, theme.ROW_HOVER)
+        if hovered:     # 左边一道细蓝条：标出提示框正在讲的是这一行
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.ROW_HOVER_BAR))
+            painter.drawRoundedRect(QRectF(rect.left() + 1, rect.top() + 4, 3, rect.height() - 8), 1.5, 1.5)
 
         lane_w, cols = lane_metrics(model.lanes, LANE_W, GRAPH_MAX_W, MIN_LANE_W)
         top = float(rect.top())
         g = _RowGeom(rect=rect, top=top, mid=top + rect.height() / 2.0, bot=float(rect.bottom() + 1),
                      lane_w=lane_w, cols=cols, text_x=rect.left() + PAD * 2 + cols * lane_w + 2,
-                     text_pen=palette.color(cg, QPalette.ColorRole.HighlightedText if selected
-                                            else QPalette.ColorRole.Text),
+                     text_pen=(palette.color(cg, QPalette.ColorRole.HighlightedText) if selected
+                               else QColor(theme.ROW_HOVER_TEXT) if hovered
+                               else palette.color(cg, QPalette.ColorRole.Text)),
                      bg=bg, selected=selected)
         if isinstance(item, FileRow):
             self._paint_file(painter, option, item, g)
@@ -700,7 +707,9 @@ class GraphView(QListView):
         return self.tip.geometry().top() <= y <= self.tip.geometry().bottom()
 
     def _show_tip(self, idx: QModelIndex) -> None:
+        self._update_row(self._last_hover_row)      # 高亮跟着提示框换行：只重绘换下来和换上去的两行
         self._last_hover_row = idx.row() if idx.isValid() else -1
+        self._update_row(self._last_hover_row)
         tip = self.model().data(idx, Qt.ItemDataRole.ToolTipRole) if idx.isValid() and self.model() else None
         if tip:     # 0 延迟弹出，不挡提交图：贴在正文区左侧，和这一行顶边对齐
             top = self.viewport().mapToGlobal(self.visualRect(idx).topLeft()).y()
@@ -708,6 +717,14 @@ class GraphView(QListView):
             self.tipShown.emit(idx)
         else:
             self.tip.hide()
+
+    def _update_row(self, row: int) -> None:
+        if row >= 0 and self.model() is not None:
+            self.viewport().update(self.visualRect(self.model().index(row, 0)))
+
+    def tip_row(self) -> int | None:
+        """提示框正在显示哪一行；没开着就是 None（这时高亮跟着鼠标走）。"""
+        return self._last_hover_row if self.tip.isVisible() else None
 
     def refresh_tip(self) -> None:
         """提示内容可能变了（行数统计读回来了）：开着的提示框就地换成最新的。"""
@@ -748,6 +765,7 @@ class GraphView(QListView):
 
     def hide_tip(self) -> None:
         self._tip_timer.stop()
+        self._update_row(self._last_hover_row)
         self._last_hover_row = -1
         self.tip.hide()
 
