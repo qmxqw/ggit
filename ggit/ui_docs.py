@@ -70,6 +70,32 @@ RELOAD_GAP = 1.0                   # 再次打开同一个文档时，距上次�
 
 class DocTabBar(QTabBar):
     middleClicked = Signal(int)
+    CLOSE_GAP = 6                  # 关闭按钮离标签右边的距离
+
+    def tabInserted(self, index: int) -> None:
+        # 样式表挪不动关闭按钮，套一层带右边距的容器；按钮的点击仍由 Qt 自己处理
+        super().tabInserted(index)
+        side = QTabBar.ButtonPosition.RightSide
+        btn = self.tabButton(index, side)
+        if btn is None:
+            return
+        self.setTabButton(index, side, None)   # 先摘下来（Qt 会把它藏起来）
+        box = QWidget()
+        bl = QHBoxLayout(box)
+        bl.setContentsMargins(0, 0, self.CLOSE_GAP, 0)
+        bl.setSpacing(0)
+        bl.addWidget(btn)
+        btn.show()
+        box.adjustSize()
+        self.setTabButton(index, side, box)
+        btn.clicked.connect(lambda: self._close_from(box))
+
+    def _close_from(self, box: QWidget) -> None:
+        side = QTabBar.ButtonPosition.RightSide
+        for i in range(self.count()):
+            if self.tabButton(i, side) is box:
+                self.tabCloseRequested.emit(i)
+                return
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.MiddleButton:
