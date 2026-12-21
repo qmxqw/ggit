@@ -168,22 +168,17 @@ class MainWindow(QMainWindow):
         h.addWidget(self.nav, 1)
 
         self.more_menu = QMenu(self)
+        self._more_project_acts: list[QAction] = []    # 菜单里各项目对应的动作（“添加项目”之后）
         self.more_btn = QToolButton()
         self.more_btn.setText("全部项目 ▾")
-        self.more_btn.setToolTip("所有项目（也可以按 Ctrl+P 搜索切换）")
+        self.more_btn.setToolTip("添加项目、切换项目（也可以按 Ctrl+P 搜索切换）")
         self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.more_btn.setMenu(self.more_menu)
         h.addWidget(self.more_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        add_btn = QToolButton()
-        add_btn.setText("＋ 添加项目")
-        add_btn.setToolTip("添加项目 (Ctrl+O)")
-        add_btn.clicked.connect(self.add_project)
-        h.addWidget(add_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         v.addWidget(bar)
 
         self.stack = QStackedWidget()
-        self.empty_page = QLabel("还没有项目。\n\n点击右上角“＋ 添加项目”，或按 Ctrl+O，选择一个 Git 项目目录。")
+        self.empty_page = QLabel("还没有项目。\n\n点击右上角“全部项目 ▾”里的“添加项目”，或按 Ctrl+O，选择一个 Git 项目目录。")
         self.empty_page.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_page.setObjectName("emptyPage")
         self.stack.addWidget(self.empty_page)
@@ -386,7 +381,7 @@ class MainWindow(QMainWindow):
             return
         e = self.projects[i]
         bd = self.badges.get(e.path)
-        key = str((i + 1) % 10)
+        key = str((i + 1) % 10) if i < MAX_TABS else ""     # 只有前 10 个有 Ctrl+数字 快捷键
         tip_lines = [f"项目：{e.name}", f"路径：{e.path}"]
         if bd is not None:
             if bd.error:
@@ -412,25 +407,25 @@ class MainWindow(QMainWindow):
             b.set_info(key, e.name, bd.branch, bd.dirty, bd.ahead, bd.behind, bd.error, True, tip)
 
     def rebuild_nav(self):
-        n = min(MAX_TABS, len(self.projects))
+        n = len(self.projects)
         self.nav.rebuild(n)
         for i in range(n):
             self._update_button(i)
         self.more_menu.clear()
+        self.more_menu.addAction("＋ 添加项目").triggered.connect(lambda _=False: self.add_project())
+        if self.projects:
+            self.more_menu.addSeparator()
+        self._more_project_acts = []
         for j, e in enumerate(self.projects):
             act = self.more_menu.addAction(f"{(j + 1) % 10 if j < MAX_TABS else '·'}   {e.name}")
             act.setCheckable(True)
-            act.setChecked(j == self.current)
             act.triggered.connect(lambda _=False, k=j: self.switch_to(k))
+            self._more_project_acts.append(act)
         self._sync_nav()
 
     def _sync_nav(self):
-        self.nav.set_current(self.current if 0 <= self.current < MAX_TABS else -1)
-        if MAX_TABS <= self.current < len(self.projects):
-            self.more_btn.setText(f"{self.projects[self.current].name} ▾")
-        else:
-            self.more_btn.setText("全部项目 ▾")
-        for j, act in enumerate(self.more_menu.actions()):
+        self.nav.set_current(self.current if 0 <= self.current < len(self.projects) else -1)
+        for j, act in enumerate(self._more_project_acts):
             act.setChecked(j == self.current)
 
     def _update_title(self):
@@ -592,7 +587,7 @@ class MainWindow(QMainWindow):
             return
         self._last_badge_refresh = now
         cur = self.projects[self.current].path if 0 <= self.current < len(self.projects) else None
-        for e in self.projects[:MAX_TABS]:
+        for e in self.projects:
             if e.path == cur and e.path in self.views:
                 continue                # 当前项目由它自己的页面刷新
             self._read_badge(e.path)

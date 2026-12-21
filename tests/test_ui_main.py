@@ -65,6 +65,18 @@ class MainWindowTest(support.QtTestCase):
         self.assertEqual(parent.objectName(), "topBar")
         self.assertIn("QFrame#topBar QToolButton::menu-indicator { image: none", theme.stylesheet())
 
+    def test_more_button_right_with_add_project_first(self):
+        bar = self.win.more_btn.parentWidget()
+        assert bar is not None
+        lay = bar.layout()
+        self.assertIs(lay.itemAt(0).widget(), self.win.nav)
+        self.assertIs(lay.itemAt(lay.count() - 1).widget(), self.win.more_btn)   # 最右边
+        self.win.add_project_path(self.repo)
+        acts = self.win.more_menu.actions()
+        self.assertTrue(acts[0].text().startswith("＋ 添加项目"))
+        self.assertTrue(acts[1].isSeparator())
+        self.assertTrue(acts[2].isChecked())
+
     def test_add_project_and_switch(self):
         self.win.add_project_path(self.repo)
         self.assertEqual([p.path for p in self.win.projects], [self.repo])
