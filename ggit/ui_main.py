@@ -105,6 +105,7 @@ class MainWindow(QMainWindow):
         if isinstance(opts, dict):
             self.options.ignore_ws = bool(opts.get("ignore_ws", False))
             self.options.ignore_eol = bool(opts.get("ignore_eol", False))
+            self.options.wrap = bool(opts.get("wrap", True))
             if opts.get("encoding") in (gitcore.ENC_AUTO, gitcore.ENC_UTF8, gitcore.ENC_GBK):
                 self.options.encoding = opts["encoding"]
             if opts.get("diff_mode") in (MODE_UNIFIED, MODE_SPLIT):
@@ -219,6 +220,7 @@ class MainWindow(QMainWindow):
         v = mb.addMenu("查看(&V)")
         self._act(v, "切换工作模式（git / 文件）", "Alt+F", self.toggle_work_mode)
         self._act(v, "切换 diff 模式（上下合并 / 左右对照）", "Alt+D", self.toggle_diff_mode)
+        self._act(v, "自动换行", "Alt+Z", self._set_wrap, True, self.options.wrap)
         self._act(v, "上一处改动", "F3", lambda: self._goto_change(False))
         self._act(v, "下一处改动", "F4", lambda: self._goto_change(True))
         v.addSeparator()
@@ -731,6 +733,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Diff 模式：{name}（Alt+D 切换）", 4000)
         self._save_config()
 
+    def _set_wrap(self, checked: bool):
+        self.options.wrap = checked
+        for v in self.views.values():
+            v.set_wrap(checked)
+        self._save_config()
+
     def _options_changed(self):
         for v in self.views.values():
             v.reload_docs()
@@ -755,7 +763,7 @@ class MainWindow(QMainWindow):
             "显示 / 隐藏（全局）：Alt+G<br>切换 git / 文件工作模式：Alt+F<br>"
             "切换项目：Ctrl+1…0 / Ctrl+Tab / Ctrl+P<br>刷新：F5<br>"
             "切换分支：Ctrl+B（或点左上角的分支名）<br>文件历史：Ctrl+F<br>"
-            "切换 diff 模式：Alt+D<br>上一处 / 下一处改动：F3 / F4<br>"
+            "切换 diff 模式：Alt+D<br>自动换行：Alt+Z<br>上一处 / 下一处改动：F3 / F4<br>"
             "关闭文档：Ctrl+W<br><br>Fetch / Pull / Push：Ctrl+Shift+F / L / K<br>"
             "提交：Ctrl+K（说明框里 Ctrl+Enter 提交）<br>命令面板：Ctrl+`")
 
@@ -811,6 +819,7 @@ class MainWindow(QMainWindow):
                         "ignore_eol": self.options.ignore_eol,
                         "encoding": self.options.encoding,
                         "diff_mode": self.options.diff_mode,
+                        "wrap": self.options.wrap,
                         "work_mode": self.options.work_mode,
                         "font_size": self.options.font_size,
                         "pull_mode": self.options.pull_mode},

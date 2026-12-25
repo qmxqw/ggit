@@ -5,12 +5,17 @@
 
 两种模式都用加宽的垂直滚动条：条上用红 / 绿色块标出每一处改动的位置，点色块直接跳过去；
 也可以用 F3 / F4（或标题栏的 ↑ ↓）逐处跳转。
+
+自动换行（Alt+Z）：QPlainTextEdit 的滚动条按“显示行”计数，一行折成几行就占几格，所以改动位置要从
+行号换算成显示行；Qt 又只在画到时才排版，换算前得先把会折行的那些行排好（CodeView.force_layout）。
+左右对照时，折行少的一侧在行尾补空的显示行，两侧才能继续对齐。
 """
 from __future__ import annotations
 
+import re
 import sys
 
-from PySide6.QtCore import QPointF, QRect, Qt, QTimer
+from PySide6.QtCore import QMimeData, QPointF, QRect, Qt, QTimer
 from PySide6.QtGui import QBrush, QFont, QFontDatabase, QPainter, QTextBlockFormat, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -36,6 +41,8 @@ from .ui_docs import DocView
 MAX_ROWS = 30000            # 超过就截断，避免一次塞太多行卡住界面
 MODE_UNIFIED = "unified"
 MODE_SPLIT = "split"
+RELAYOUT_MS = 30            # 宽度连续变化（拖动窗口 / 分隔条）时，停下来这么久才重新排版
+LINE_SEP = "\u2028"         # 段内换行符：补在行尾，凑够显示行数
 
 def code_font(ui_pt: int) -> QFont:
     """代码视图用的等宽字体：比界面字体大 1 号，最小 8 pt。"""
@@ -146,6 +153,26 @@ class ChangeNavigator:
 
 
 # ---------------------------------------------------------------- 代码视图
+class _Relayout(QTimer):
+    """等待中的重新排版：记住排版前最上面是哪一行，排完滚回那一行。"""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setSingleShot(True)
+        self.setInterval(RELAYOUT_MS)
+        self.row: int | None = None
+
+    def mark(self, row: int) -> None:
+        if self.row is None:            # 连续变化时只有第一次的位置是准的
+            self.row = row
+        self.start()
+
+    def take(self, default: int) -> int:
+        self.stop()
+        row, self.row = self.row, None
+        return default if row is None else row
+
+
 class _Gutter(QWidget):
     def __init__(self, view):
         super().__init__(view)
@@ -156,10 +183,21 @@ class _Gutter(QWidget):
 
 
 class CodeView(QPlainTextEdit):
-    """只读代码视图：整行底色 + 左侧行号栏（1 列或 2 列）。"""
+    """只读代码视图：整行底色 + 左侧行号栏（1 列或 2 列）。
 
-    def __init__(self, cols: int, marker_bar: MarkerScrollBar | None = None, parent: QWidget | None = None) -> None:
+    relayout：左右对照时两侧共用一个，由 SplitView 统一排版；不传就自己管自己。
+    """
+
+    def __init__(self, cols: int, marker_bar: MarkerScrollBar | None = None, parent: QWidget | None = None,
+                 relayout: _Relayout | None = None) -> None:
         super().__init__(parent)
+        self.wrap = False
+        self._cells: list[int] = []         # 每行最多占几个半角字符宽，用来挑出可能折行的行
+        self._pads: dict[int, int] = {}     # 行 -> 行尾补了几个空的显示行
+        self._own_relayout = relayout is None
+        self._relayout = relayout or _Relayout(self)
+        if self._own_relayout:
+            self._relayout.timeout.connect(self.settle)
         self._cols = cols
         self._nums: list = []
         self._chg: list = []
@@ -186,6 +224,8 @@ class CodeView(QPlainTextEdit):
         self._chg = [b.changed for b in blocks]
         mx = max([len(s) for n in self._nums for s in n] + [1])
         self._digits = max(3, mx)
+        self._cells = [(len(b.text) + 3 * b.text.count("\t")) * (1 if b.text.isascii() else 2) for b in blocks]
+        self._pads = {}
         self.setUpdatesEnabled(False)
         self.clear()
         cur = QTextCursor(self.document())
@@ -207,6 +247,98 @@ class CodeView(QPlainTextEdit):
         self.setUpdatesEnabled(True)
         self._update_margin()
         self.moveCursor(QTextCursor.MoveOperation.Start)
+        self._relayout.row = 0              # 新内容从头显示；调用方接着调 settle()
+
+    # ---- 自动换行 ----
+    def set_wrap(self, on: bool) -> None:
+        if on == self.wrap:
+            return
+        self._relayout.mark(self.top_row())
+        self.wrap = on
+        mode = QPlainTextEdit.LineWrapMode
+        self.setLineWrapMode(mode.WidgetWidth if on else mode.NoWrap)
+        if self._own_relayout:
+            self.settle()
+
+    def top_row(self) -> int:
+        return max(0, self.firstVisibleBlock().blockNumber())
+
+    def first_line(self, row: int) -> int:
+        """第 row 行从第几个显示行开始（没有折行时两者相等）。"""
+        return max(0, self.document().findBlockByNumber(row).firstLineNumber())
+
+    def last_line(self, row: int) -> int:
+        block = self.document().findBlockByNumber(row)
+        return max(0, block.firstLineNumber() + block.lineCount() - 1)
+
+    def settle(self) -> None:
+        """排好版，滚回原来的那一行。没显示出来时宽度不准，等显示时再排。"""
+        if self.wrap and not self.isVisible():
+            return
+        row = self._relayout.take(self.top_row())
+        self.force_layout()
+        self.verticalScrollBar().setValue(self.first_line(row))
+
+    def long_rows(self) -> set[int]:
+        """可能折行的行（宁多勿少），以及补过空行的行。"""
+        rows = set(self._pads)
+        if self.wrap:
+            fm = self.fontMetrics()
+            unit = max(fm.horizontalAdvance("9"), fm.horizontalAdvance("中") / 2, 1)
+            limit = (self.viewport().width() - 2 * self.document().documentMargin()) / unit
+            rows.update(i for i, c in enumerate(self._cells) if c > limit)
+        return rows
+
+    def force_layout(self) -> None:
+        rows = self.long_rows()
+        if not rows:
+            return
+        doc = self.document()
+        layout = doc.documentLayout()
+        layout.blockSignals(True)           # 每排一行都会重算滚动范围：攒到最后只算一次
+        for i in rows:
+            self.blockBoundingRect(doc.findBlockByNumber(i))
+        layout.blockSignals(False)
+        layout.documentSizeChanged.emit(layout.documentSize())
+
+    def text_lines(self, row: int) -> int:
+        """第 row 行的文字占几个显示行（不算补的空行）。"""
+        return self.document().findBlockByNumber(row).lineCount() - self._pads.get(row, 0)
+
+    def set_pads(self, pads: dict[int, int]) -> None:
+        """让这些行的行尾各补几个空的显示行，其余行不补。"""
+        changed = [(i, pads.get(i, 0) - self._pads.get(i, 0)) for i in pads.keys() | self._pads.keys()]
+        changed = [(i, d) for i, d in changed if d]
+        if not changed:
+            return
+        cur = QTextCursor(self.document())
+        cur.beginEditBlock()
+        for i, d in changed:
+            block = self.document().findBlockByNumber(i)
+            end = block.position() + block.length() - 1
+            cur.setPosition(end)
+            if d > 0:
+                cur.insertText(LINE_SEP * d)
+            else:
+                cur.setPosition(end + d, QTextCursor.MoveMode.KeepAnchor)
+                cur.removeSelectedText()
+        cur.endEditBlock()
+        self._pads = dict(pads) | {i: 0 for i, _ in changed if i not in pads}    # 去掉空行的也要重排一次
+        self.force_layout()
+        self._pads = dict(pads)
+
+    def createMimeDataFromSelection(self) -> QMimeData:
+        if not self._pads:
+            return super().createMimeDataFromSelection()
+        text = re.sub(LINE_SEP + "+(?=\u2029|$)", "", self.textCursor().selectedText())     # 补的空行不复制
+        data = QMimeData()
+        data.setText(text.replace("\u2029", "\n").replace(LINE_SEP, "\n"))
+        return data
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._own_relayout and self._relayout.row is not None:
+            self.settle()
 
     # ---- 行号栏 ----
     def gutter_width(self) -> int:
@@ -234,6 +366,8 @@ class CodeView(QPlainTextEdit):
             self._update_margin()
 
     def resizeEvent(self, event):
+        if self.wrap and event.oldSize().width() != event.size().width():
+            self._relayout.mark(self.top_row())
         super().resizeEvent(event)
         self._place_gutter()
 
@@ -249,7 +383,8 @@ class CodeView(QPlainTextEdit):
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top() and n < len(self._nums):
                 p.setPen(theme.GUTTER_FG_CHANGED if self._chg[n] else theme.GUTTER_FG)
-                base = top + fm.ascent() + (round(self.blockBoundingRect(block).height()) - fm.height()) // 2
+                line_h = round(self.blockBoundingRect(block).height() / max(1, block.lineCount()))
+                base = top + fm.ascent() + (line_h - fm.height()) // 2      # 折行时行号对着第一行
                 for k, s in enumerate(self._nums[n]):
                     if s:
                         right = 8 + col_w + k * (col_w + 8)
@@ -261,11 +396,20 @@ class CodeView(QPlainTextEdit):
         p.end()
 
 
+def place_changes(view: CodeView, bar: MarkerScrollBar, nav: ChangeNavigator, groups: list) -> None:
+    """把每处改动的起止行换算成显示行，交给滚动条色块和逐处跳转。"""
+    lines = [(view.first_line(s), view.last_line(e), d, a) for s, e, d, a in groups]
+    bar.set_markers(lines)
+    nav.starts = [g[0] for g in lines]
+    nav.cur = None
+
+
 class UnifiedView(CodeView):
     """上下合并模式。"""
 
     def __init__(self, parent=None):
         self.bar = MarkerScrollBar()
+        self._groups: list = []
         super().__init__(2, self.bar, parent)
         self.nav = ChangeNavigator(self.bar)
 
@@ -290,10 +434,13 @@ class UnifiedView(CodeView):
                               None, theme.HUNK_FG, ("", ""), False))
             flags.append((False, False))
         self.set_blocks(blocks)
-        groups = change_groups(flags)
-        self.bar.set_markers(groups)
-        self.nav.starts = [g[0] for g in groups]
-        self.nav.cur = None
+        self._groups = change_groups(flags)
+        place_changes(self, self.bar, self.nav, self._groups)
+        self.settle()
+
+    def settle(self) -> None:
+        super().settle()
+        place_changes(self, self.bar, self.nav, self._groups)
 
 
 class SplitView(QWidget):
@@ -304,8 +451,11 @@ class SplitView(QWidget):
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(0)
-        self.left = CodeView(1)
-        self.right = CodeView(1)
+        self._groups: list = []
+        self._relayout = _Relayout(self)
+        self._relayout.timeout.connect(self.settle)
+        self.left = CodeView(1, relayout=self._relayout)
+        self.right = CodeView(1, relayout=self._relayout)
         for v in (self.left, self.right):
             v.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.left.setObjectName("splitLeft")
@@ -347,6 +497,40 @@ class SplitView(QWidget):
         super().resizeEvent(event)
         self._sync_range()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._relayout.row is not None:
+            self.settle()
+
+    def set_wrap(self, on: bool) -> None:
+        for v in (self.left, self.right):
+            v.set_wrap(on)
+        self.settle()
+
+    def settle(self) -> None:
+        """两侧一起排版：每一行折得少的一侧补空行，让两侧一样高；最后滚回原来的那一行。"""
+        left, right = self.left, self.right
+        if right.wrap and not self.isVisible():
+            return
+        row = self._relayout.take(right.top_row())
+        self._syncing = True
+        for v in (left, right):
+            v.force_layout()
+        lp, rp = {}, {}
+        for i in left.long_rows() | right.long_rows():
+            d = left.text_lines(i) - right.text_lines(i)
+            if d < 0:
+                lp[i] = -d
+            elif d > 0:
+                rp[i] = d
+        left.set_pads(lp)
+        right.set_pads(rp)
+        self._sync_range()
+        for sb in (left.verticalScrollBar(), right.verticalScrollBar(), self.bar):
+            sb.setValue(right.first_line(row))
+        self._syncing = False
+        place_changes(right, self.bar, self.nav, self._groups)
+
     def set_rows(self, rows: list) -> None:
         extra = 0
         if len(rows) > MAX_ROWS:
@@ -380,11 +564,10 @@ class SplitView(QWidget):
             flags.append((False, False))
         self.left.set_blocks(lb)
         self.right.set_blocks(rb)
-        groups = change_groups(flags)
-        self.bar.set_markers(groups)
-        self.nav.starts = [g[0] for g in groups]
-        self.nav.cur = None
+        self._groups = change_groups(flags)
+        place_changes(self.right, self.bar, self.nav, self._groups)
         self._sync_range()
+        self.settle()
 
 
 # ---------------------------------------------------------------- 一个“文档”（一个标签页里显示的内容）
@@ -472,6 +655,10 @@ class DiffDocument(DocView):
             v.apply_ui_size(size)
         if self.fd is not None:
             self._render(True)
+
+    def set_wrap(self, on: bool) -> None:
+        self.unified.set_wrap(on)
+        self.split.set_wrap(on)
 
     @staticmethod
     def result_signature(fd):

@@ -362,6 +362,11 @@ class ProjectView(QWidget):
     def set_diff_mode(self, mode: str) -> None:
         self.docs.set_mode(mode)
 
+    def set_wrap(self, on: bool) -> None:
+        for area in (self.docs, self.file_docs):
+            if area is not None:
+                area.set_wrap(on)
+
     def apply_font_size(self, size: int) -> None:
         """全局字号变了：提交图按新行高重新排版，已打开的文档换代码字号。"""
         self.graph_panel.apply_font_size()

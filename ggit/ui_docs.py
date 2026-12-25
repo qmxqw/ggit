@@ -42,6 +42,10 @@ class DocView(QWidget):
     def apply_font_size(self, size: int) -> None:
         raise NotImplementedError
 
+    def set_wrap(self, on: bool) -> None:
+        """长行自动换行 / 不换行（横向滚动）。"""
+        raise NotImplementedError
+
     def set_mode(self, mode: str) -> None:
         """切换 diff 模式（上下合并 / 左右对照）；没有模式的视图什么也不做。"""
 
@@ -200,6 +204,7 @@ class DocArea(QWidget):
         view.modeToggleRequested.connect(self.modeToggleRequested)
         doc = Doc(key, title, tip, kind, fn, info, view, data)
         view.set_title(tip)
+        view.set_wrap(self.options.wrap)
         self.stack.addWidget(view)
         i = self.tabbar.addTab(title)
         self.tabbar.setTabData(i, key)
@@ -277,6 +282,10 @@ class DocArea(QWidget):
     def set_mode(self, mode: str) -> None:
         for doc in self._docs.values():
             doc.view.set_mode(mode)
+
+    def set_wrap(self, on: bool) -> None:
+        for doc in self._docs.values():
+            doc.view.set_wrap(on)
 
     # ------------------------------------------------------------ 关闭 / 切换
     def close_index(self, i: int) -> None:

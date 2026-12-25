@@ -109,6 +109,9 @@ class FileDocument(DocView):
         if self._fc is not None:
             self._render(True)
 
+    def set_wrap(self, on: bool) -> None:
+        self.view.set_wrap(on)
+
     def goto_change(self, forward: bool = True) -> None:
         pass
 
@@ -131,6 +134,7 @@ class FileDocument(DocView):
             blocks.append(Blk(f"… 已省略后面 {len(lines) - MAX_ROWS} 行", None, None, ("",), False))
         self.view.set_blocks(blocks)
         self.stack.setCurrentIndex(1)
+        self.view.settle()
         if keep_scroll and saved:
             QTimer.singleShot(0, lambda: bar.setValue(saved))
 

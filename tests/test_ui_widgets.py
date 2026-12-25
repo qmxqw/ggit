@@ -16,7 +16,7 @@ from ggit.graph import GraphRow
 from ggit.items import Row
 from ggit.options import ViewOptions
 from ggit.ui_dialogs import PickerDialog
-from ggit.ui_diff import MODE_SPLIT, DiffDocument
+from ggit.ui_diff import MODE_SPLIT, RELAYOUT_MS, DiffDocument
 from ggit.ui_docs import DocArea
 from ggit.ui_files import FileDocument
 from ggit.ui_graph import (
@@ -136,6 +136,74 @@ class DiffDocumentTest(support.QtTestCase):
         doc.set_mode(MODE_SPLIT)
         self.assertEqual(doc.split.right.document().lastBlock().text(), gitcore.TRUNCATED_NOTE)
         self.assertEqual(doc.split.left.document().lastBlock().text(), gitcore.TRUNCATED_NOTE)
+
+
+class WrapTest(support.QtTestCase):
+    """自动换行：滚动条按显示行计数，改动位置、左右对齐、滚动位置都要跟着换算。"""
+
+    def setUp(self):
+        rows = []
+        for i in range(60):
+            rows += [f" ctx {i}", f"-old {i}", f"+new {i} " + "长行 word " * (40 if i % 2 else 1)]
+        rows.append("-" + "gone " * 100)
+        self.fd = gitcore.parse_diff(("@@ -1,121 +1,120 @@\n" + "\n".join(rows) + "\n").encode())
+        self.doc = DiffDocument()
+        self.addCleanup(self.doc.deleteLater)
+        self.doc.resize(700, 400)
+        self.doc.set_wrap(True)
+        self.doc.show()
+
+    def assert_aligned(self):
+        left, right = self.doc.split.left, self.doc.split.right
+        n = left.blockCount()
+        self.assertEqual(n, right.blockCount())
+        self.assertEqual([left.first_line(i) for i in range(n)], [right.first_line(i) for i in range(n)])
+        self.assertEqual(left.last_line(n - 1), right.last_line(n - 1))
+        self.assertEqual(left.verticalScrollBar().maximum(), right.verticalScrollBar().maximum())
+        self.assertEqual(left.top_row(), right.top_row())
+
+    def test_unified_markers_and_navigation(self):
+        self.doc.set_diff(self.fd)
+        view = self.doc.unified
+        self.assertEqual(view.horizontalScrollBar().maximum(), 0)
+        self.assertGreater(view.last_line(view.blockCount() - 1), view.blockCount())
+        self.assertEqual(view.nav.starts, [view.first_line(g[0]) for g in view._groups])
+        for _ in range(30):
+            self.doc.goto_change()
+        assert view.nav.cur is not None
+        row = view._groups[view.nav.cur][0]
+        self.assertLessEqual(view.top_row(), row)
+        self.assertLessEqual(view.first_line(row), view.bar.value() + view.bar.pageStep())
+
+    def test_split_stays_aligned_after_resize_and_toggle(self):
+        self.doc.set_mode(MODE_SPLIT)
+        self.doc.set_diff(self.fd)
+        self.assert_aligned()
+        right = self.doc.split.right
+        self.assertGreater(right.last_line(right.blockCount() - 1), right.blockCount())
+        self.doc.split.bar.setValue(right.first_line(40))
+        for width in (1000, 500):
+            self.doc.resize(width, 400)
+            QTest.qWait(RELAYOUT_MS * 4)
+            self.assert_aligned()
+            self.assertEqual(right.top_row(), 40)
+        self.doc.set_wrap(False)
+        self.assert_aligned()
+        self.assertEqual(right.top_row(), 40)
+        self.assertEqual(right.last_line(right.blockCount() - 1), right.blockCount() - 1)
+        self.assertNotIn("\u2028", self.doc.split.left.document().toRawText())
+        self.doc.set_wrap(True)
+        self.assert_aligned()
+        self.assertEqual(right.top_row(), 40)
+
+    def test_copy_skips_padding(self):
+        self.doc.set_mode(MODE_SPLIT)
+        self.doc.set_diff(self.fd)
+        left = self.doc.split.left
+        self.assertIn("\u2028", left.document().toRawText())
+        left.selectAll()
+        lines = left.createMimeDataFromSelection().text().split("\n")
+        self.assertEqual(len(lines), left.blockCount())
 
 
 class StatusBarTest(support.QtTestCase):
