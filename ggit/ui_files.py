@@ -36,12 +36,12 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .fileutil import FileContent, after_save, encode_text, save_file
-from .ui_common import tool_button
+from .ui_common import NoticeBar, tool_button
 from .ui_diff import MAX_ROWS, Blk, CodeView, text_cells
 from .ui_docs import DocView
 
 
-def _fmt_size(n: int) -> str:
+def fmt_size(n: int) -> str:
     if n < 1024:
         return f"{n} B"
     if n < 1024 * 1024:
@@ -143,21 +143,11 @@ class FileDocument(DocView):
         bl.addWidget(self.info)
         lay.addWidget(bar)
 
-        self.notice = QFrame()
-        self.notice.setObjectName("fileNotice")
-        nl = QHBoxLayout(self.notice)
-        nl.setContentsMargins(8, 4, 8, 4)
-        self.notice_text = QLabel()
-        self.notice_text.setObjectName("fileNoticeText")
-        self.notice_text.setWordWrap(True)
-        self.reload_btn = tool_button("重新载入", "放弃我的修改，显示磁盘上的内容")
-        self.keep_btn = tool_button("保留我的", "继续编辑；保存时直接覆盖磁盘上的这次修改")
+        self.notice = NoticeBar()
+        self.notice_text, self.reload_btn = self.notice.text, self.notice.reload_btn
+        self.keep_btn = self.notice.keep_btn
         self.reload_btn.clicked.connect(self.reloadRequested)
         self.keep_btn.clicked.connect(self._keep_mine)
-        nl.addWidget(self.notice_text, 1)
-        nl.addWidget(self.reload_btn)
-        nl.addWidget(self.keep_btn)
-        self.notice.setVisible(False)
         lay.addWidget(self.notice)
 
         self.stack = QStackedWidget()
@@ -194,7 +184,7 @@ class FileDocument(DocView):
         self._set_modified(False)
         self._notify("")
         if fc.message or fc.is_binary:
-            self.info.setText(_fmt_size(fc.size) if fc.size else "")
+            self.info.setText(fmt_size(fc.size) if fc.size else "")
             self.info.setToolTip("")
             self._fc = None
             self._msg = fc.message or "二进制文件，不预览。"
@@ -281,10 +271,7 @@ class FileDocument(DocView):
     def _notify(self, text: str, choose: bool = False) -> None:
         if not choose:
             self._disk = None
-        self.notice_text.setText(text)
-        self.reload_btn.setVisible(choose)
-        self.keep_btn.setVisible(choose)
-        self.notice.setVisible(bool(text))
+        self.notice.say(text, choose)
 
     def _on_modification(self, on: bool) -> None:
         if not self._loading:
@@ -306,7 +293,7 @@ class FileDocument(DocView):
         fc = self._fc
         if fc is None:
             return
-        parts = [f"{len(fc.lines)} 行", _fmt_size(fc.size), fc.encoding]
+        parts = [f"{len(fc.lines)} 行", fmt_size(fc.size), fc.encoding]
         if not fc.truncated and len(fc.editor_lines) > MAX_ROWS:
             parts.append(f"只显示前 {MAX_ROWS} 行")
         reason = reason or self._readonly_reason()
@@ -393,7 +380,7 @@ class _FileInfoDelegate(QStyledItemDelegate):
             try:
                 st = os.stat(path)
                 when = time.strftime("%y-%m-%d %H:%M", time.localtime(st.st_mtime))
-                text = when if stat.S_ISDIR(st.st_mode) else f"{_fmt_size(st.st_size)}  {when}"
+                text = when if stat.S_ISDIR(st.st_mode) else f"{fmt_size(st.st_size)}  {when}"
             except (OSError, ValueError, OverflowError):
                 text = ""
             self._cache[path] = text

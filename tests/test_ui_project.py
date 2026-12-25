@@ -16,7 +16,7 @@ from ggit import gitcore
 from ggit.async_runner import AsyncRunner
 from ggit.items import FileRow, Row
 from ggit.options import ViewOptions
-from ggit.ui_files import _fmt_size
+from ggit.ui_files import fmt_size
 from ggit.ui_project import ProjectView
 
 
@@ -268,7 +268,7 @@ class ProjectViewTest(support.QtTestCase):
         self.assertTrue(info.info(path).startswith("2.0 KB"), info.info(path))
 
     def test_size_units(self):
-        self.assertEqual([_fmt_size(n) for n in (0, 1023, 1024, 5 << 20, 3 << 30)],
+        self.assertEqual([fmt_size(n) for n in (0, 1023, 1024, 5 << 20, 3 << 30)],
                          ["0 B", "1023 B", "1.0 KB", "5.0 MB", "3.0 GB"])
 
 

@@ -77,8 +77,20 @@ python -m ggit
   git 模式和 file 模式、每个项目都有自己的一套标签页，切换项目或模式时各自保留。
 - **file 模式**：左侧文件树以项目根目录为起点（不显示 `.git`），点目录展开 / 收起，点文件在右侧打开，
   名字右边靠右显示尺寸和修改时间，文件夹只显示修改时间（放不下时从左边省略）；编辑器
-  带行号；UTF-8 / GBK 自动识别（“查看 → 文件编码”可强制指定）；超过 3MB 只显示开头，二进制文件不预览。
+  带行号；UTF-8 / GBK 自动识别（“查看 → 文件编码”可强制指定）；超过 3MB 只显示开头，二进制文件不预览（数据文件除外，见下）。
   打开着的文件会跟着磁盘上的修改自动更新（窗口重新激活或按 `F5` 时）。
+- **数据文件**（file 模式）：直接用表格显示，行数再多也是滚到哪读到哪；SQLite 和 CSV 可以直接改。
+  - 支持 SQLite / DuckDB 数据库（`.db` `.db3` `.sqlite` `.sqlite3` `.duckdb` `.ddb`，按文件内容识别是哪一种）、
+    Parquet（`.parquet` `.pq`）、CSV（`.csv` `.tsv`，自动识别 GBK、分隔符和有没有表头）。
+    数据库里的表和视图平铺在标题栏上，点一下就切换。
+  - **编辑**：双击、`F2` 或直接打字修改单元格，`Del` 清空（SQLite 是设为 NULL），`Ctrl+V` 粘贴（可以是 Excel 里复制的一块），
+    `Ctrl+Z` / `Ctrl+Y` 撤销 / 重做；右键添加、删除行；双击 CSV 的列名可以改表头。
+    改过的单元格变成黄色，新增的行是绿色，要删除的行加删除线。
+  - **保存**：按 `Ctrl+S` 才写进文件。保存前先核对原文件，被别的程序改过就询问，不会悄悄覆盖。
+    CSV 没改过的字段原样不变；SQLite 只更新改过的单元格，有一处写不进去就全部不写。
+  - 只能看不能改的：Parquet、DuckDB、视图、没有 rowid 的表、二进制和超过 2000 字的单元格、超过 256MB 的 CSV。
+  - `Ctrl+C` 复制选中的单元格，可以直接粘贴到 Excel；右键可以连列名一起复制；`Home` / `End` 到第一行 / 最后一行。
+  - 看的时候不会一直占着文件；Parquet 和 DuckDB 需要 `duckdb` 包（在 `requirements.txt` 里）。
 - **普通目录**：“添加项目”也可以选不是 Git 仓库的目录。它固定在 file 模式，不影响其他项目用的模式；
   Git 菜单和相关快捷键变灰，“Fetch 全部项目”会跳过它。`Ctrl+F` 直接扫描目录（跳过 `node_modules` 等，
   最多 5 万个文件或 10 秒）。在里面执行过 `git init`（命令面板里也可以）之后，下次刷新自动恢复版本管理。
@@ -173,7 +185,7 @@ python tools/check.py
 `tools/check.py` 依次运行三项检查，全部通过才算通过：
 
 - **ruff**：代码风格和常见隐患（规则见 `pyproject.toml`）
-- **mypy**：类型检查；核心层（`gitcore`、`gitops`、`cancel`、`graph`、`difftools`、`items`、`fileutil`、`config`、
+- **mypy**：类型检查；核心层（`gitcore`、`gitops`、`cancel`、`graph`、`difftools`、`items`、`fileutil`、`datafile`、`config`、
   `options`、`utils`）要求每个函数都写类型注解
 - **pytest**：核心层用真实的临时 Git 仓库测试；界面层的测试在 Qt 的 offscreen 平台上运行真实的窗口，
   只通过公开接口操作和检查。测试不会在桌面上弹出窗口、托盘图标或通知，不注册全局热键，
@@ -196,6 +208,7 @@ ggit/
   difftools.py       diff 加工：裁剪成“只看改动处”、左右对照对齐、改动分段
   items.py           提交图列表条目（提交行 + 展开的文件行）
   fileutil.py        file 模式：读取文本文件、原样写回、保存前核对磁盘内容
+  datafile.py        file 模式：读取数据文件（SQLite / DuckDB / Parquet / CSV），写回 SQLite 和 CSV
   config.py          配置文件读写
   options.py         显示选项、字号范围
   utils.py           时间格式、有上限的缓存（LruCache）
@@ -214,6 +227,7 @@ ggit/
   ui_docs.py         文档标签页（每个文件一个标签，切换 / 关闭），以及文档视图的接口 DocView
   ui_diff.py         diff 视图（两种模式、加宽滚动条与色块、改动跳转）
   ui_files.py        file 模式：文件树、文件编辑器
+  ui_data.py         file 模式：数据文件的表格：显示、编辑、复制粘贴
   ui_dialogs.py      快速选择对话框（Ctrl+P / Ctrl+F）
   ui_common.py       各面板共用的小部件和 HTML 片段
   theme.py           深色主题：全部颜色和样式表（按控件 objectName 匹配）

@@ -37,6 +37,32 @@ def tool_button(text: str, tip: str) -> QToolButton:
     return b
 
 
+class NoticeBar(QFrame):
+    """内容区上方的提示条：说明磁盘上的文件变了，需要时让用户选“重新载入”还是“保留我的”。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("fileNotice")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 4, 8, 4)
+        self.text = QLabel()
+        self.text.setObjectName("fileNoticeText")
+        self.text.setWordWrap(True)
+        self.reload_btn = tool_button("重新载入", "放弃我的修改，显示磁盘上的内容")
+        self.keep_btn = tool_button("保留我的", "继续编辑；保存时直接覆盖磁盘上的这次修改")
+        lay.addWidget(self.text, 1)
+        lay.addWidget(self.reload_btn)
+        lay.addWidget(self.keep_btn)
+        self.setVisible(False)
+
+    def say(self, text: str, choose: bool = False) -> None:
+        """显示一句话；空字符串：收起来。choose：带上两个按钮。"""
+        self.text.setText(text)
+        self.reload_btn.setVisible(choose)
+        self.keep_btn.setVisible(choose)
+        self.setVisible(bool(text))
+
+
 def colored(text: str, color: str, *, bold: bool = False) -> str:
     """一段带颜色的 HTML 文字。text 必须是已经转义过的 HTML。"""
     weight = " font-weight:bold;" if bold else ""

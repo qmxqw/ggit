@@ -20,7 +20,7 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QLabel, QMessageBox, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
-from . import fileutil, gitcore, gitops, theme
+from . import datafile, fileutil, gitcore, gitops, theme
 from .async_runner import AsyncRunner
 from .gitcore import BranchInfo, Commit, CommitFile, FileChange, FileDiff, HistoryEntry, Snapshot
 from .options import ViewOptions
@@ -28,6 +28,7 @@ from .ui_branches import BranchMenu
 from .ui_changes import ChangesPanel
 from .ui_common import colored, commit_info_html
 from .ui_console import ConsolePanel
+from .ui_data import DataDocument, data_loader
 from .ui_dialogs import PickerDialog
 from .ui_diff import DiffDocument
 from .ui_docs import Doc, DocArea
@@ -493,6 +494,10 @@ class ProjectView(QWidget):
         if self.file_docs is None:
             return
         rel = os.path.relpath(abs_path, self.path).replace("\\", "/")
+        if datafile.is_data_file(abs_path):
+            self.file_docs.open_doc(f"f|{rel}", os.path.basename(abs_path), rel, "file", data_loader(abs_path), "",
+                                    data=abs_path, view_factory=lambda: DataDocument(self.runner))
+            return
         self.file_docs.open_doc(f"f|{rel}", os.path.basename(abs_path), rel, "file",
                                 lambda o: fileutil.read_text_file(abs_path, o.encoding), "",
                                 data=abs_path)

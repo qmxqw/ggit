@@ -191,6 +191,21 @@ QLabel#fileNoticeText { color: $MODIFIED; }
 QLabel#splitCaption { color: $TEXT_MUTED; background: $WINDOW_BG; }
 QLabel#pickerHint { color: $TEXT_MUTED; }
 
+/* 数据文件的表格：网格线和表头都压得很淡，突出内容 */
+QTableView#dataGrid { background: $EDITOR_BG; gridline-color: #2a2a2c; }
+QTableView#dataGrid QLineEdit { background: $EDITOR_BG; color: $TEXT; border: 1px solid $ACCENT; padding: 0px 3px; }
+QTableView#dataGrid QHeaderView { background: $PANEL_BG; }
+QTableView#dataGrid QHeaderView::section {
+    background: $PANEL_BG; color: $TEXT_DIM; padding: 3px 6px;
+    border: none; border-right: 1px solid $BORDER; border-bottom: 1px solid $BORDER;
+}
+
+/* 数据库的表名：平铺的小按钮，当前的表只换底色和字色 */
+QScrollArea#tableTabs, QWidget#tableTabsBox { background: $BAR_BG; }
+QToolButton#tableTab { background: transparent; color: $TEXT_DIM; border: none; border-radius: 4px; padding: 3px 8px; }
+QToolButton#tableTab:hover { background: #37373d; color: $TEXT; }
+QToolButton#tableTab:checked { background: $REF_SOFT; color: $REF_TEXT; }
+
 /* 左右对照：左边编辑器右侧一条分隔线 */
 QPlainTextEdit#splitLeft { border: none; border-right: 1px solid $EDITOR_BORDER; }
 
@@ -243,7 +258,8 @@ def stylesheet(font_pt: int = FONT_DEFAULT) -> str:
     return _STYLE.substitute(
         TEXT=TEXT, TEXT_BRIGHT=TEXT_BRIGHT, TEXT_HEADER=TEXT_HEADER, TEXT_MUTED=TEXT_MUTED,
         TEXT_DIM=TEXT_DIM, BAR_BG=BAR_BG, PANEL_BG=PANEL_BG, WINDOW_BG=WINDOW_BG, EDITOR_BG=EDITOR_BG,
-        BORDER=BORDER, EDITOR_BORDER=EDITOR_BORDER, ACCENT=ACCENT, REF_TEXT=REF_TEXT, MODIFIED=MODIFIED,
+        BORDER=BORDER, EDITOR_BORDER=EDITOR_BORDER, ACCENT=ACCENT, REF_TEXT=REF_TEXT, REF_SOFT=REF_SOFT,
+        MODIFIED=MODIFIED,
         TIP_BG=TIP_BG, TIP_BORDER=TIP_BORDER, TIP_TEXT=TIP_TEXT, TIP_TITLE=TIP_TITLE, SELECTION=SELECTION,
         PLACEHOLDER_PT=font_pt + 1, EMPTY_PAGE_PT=font_pt + 2)
 

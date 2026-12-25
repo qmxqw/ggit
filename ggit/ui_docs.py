@@ -23,7 +23,7 @@ from .ui_dialogs import conflict_box, error_box, unsaved_box
 
 
 class DocView(QWidget):
-    """一个标签页里显示的内容（DiffDocument、FileDocument）都要实现的接口。"""
+    """一个标签页里显示的内容（DiffDocument、FileDocument、DataDocument…）都要实现的接口。"""
     modeToggleRequested = Signal()      # diff 视图里“切换模式”按钮被点了（文件预览不会发出）
     modifiedChanged = Signal(bool)      # 有没有未保存的修改
     reloadRequested = Signal()          # 放弃修改，重新载入磁盘上的内容
@@ -57,9 +57,15 @@ class DocView(QWidget):
     def goto_change(self, forward: bool = True) -> None:
         """跳到下一处 / 上一处改动；没有改动概念的视图什么也不做。"""
 
+    def dispose(self) -> None:
+        """标签要关了：取消视图自己发起的后台读取。"""
+
     # ---- 编辑（只读的视图用默认实现） ----
     def is_modified(self) -> bool:
         return False
+
+    def finish_editing(self) -> None:
+        """正在单元格里输入、还没回车的内容也算数：保存、关闭、检查有没有修改之前调用。"""
 
     def save(self, force: bool = False) -> None:
         """写回磁盘。磁盘上的文件变了抛 FileConflict（force：直接覆盖），写不进去抛 OSError。"""
@@ -76,7 +82,7 @@ class Doc:
     kind: str                      # commit / work / file
     fn: Callable[[ViewOptions], Any] | None     # fn(options) -> 结果对象，在后台线程里调用
     info: str                      # 显示在内容区上方的说明（HTML，只有 git 模式用）
-    view: DocView                  # DiffDocument 或 FileDocument
+    view: DocView                  # DiffDocument、FileDocument、DataDocument…
     data: object = None
     token: int = 0                 # 每次加载 +1，用来丢弃过期的结果
     sig: object = None             # 上次显示内容的签名：自动刷新时内容没变就不重绘
@@ -206,8 +212,11 @@ class DocArea(QWidget):
 
     # ------------------------------------------------------------ 打开
     def open_doc(self, key: str, title: str, tip: str, kind: str, fn: Callable[[ViewOptions], Any] | None,
-                 info: str, data: object = None) -> Doc:
-        """打开一个文档：已经开着就切过去，没开就新开一个标签。从不关闭别的标签。"""
+                 info: str, data: object = None, view_factory: Callable[[], DocView] | None = None) -> Doc:
+        """打开一个文档：已经开着就切过去，没开就新开一个标签。从不关闭别的标签。
+
+        view_factory：这个文档不用默认的视图（比如数据文件用表格显示）。
+        """
         doc = self._docs.get(key)
         if doc is not None:
             if fn is not None:
@@ -220,7 +229,7 @@ class DocArea(QWidget):
             self._on_current(i)
             return doc
 
-        view = self._view_factory()
+        view = (view_factory or self._view_factory)()
         view.modeToggleRequested.connect(self.modeToggleRequested)
         doc = Doc(key, title, tip, kind, fn, info, view, data)
         view.modifiedChanged.connect(lambda _on: self._update_tab(doc))
@@ -300,6 +309,7 @@ class DocArea(QWidget):
                 self.runner.cancel(doc.task_id)
                 doc.task_id = None
             doc.token += 1
+            doc.view.dispose()
 
     def set_mode(self, mode: str) -> None:
         for doc in self._docs.values():
@@ -316,7 +326,13 @@ class DocArea(QWidget):
             self.tabbar.setTabText(i, f"● {doc.title}" if doc.view.is_modified() else doc.title)
 
     def unsaved(self) -> list[Doc]:
-        return [d for d in self._docs.values() if d.view.is_modified()]
+        return self._modified(self.all_docs())
+
+    @staticmethod
+    def _modified(docs: list[Doc]) -> list[Doc]:
+        for d in docs:
+            d.view.finish_editing()
+        return [d for d in docs if d.view.is_modified()]
 
     def reload_discarding(self, doc: Doc) -> None:
         """放弃没保存的修改，重新载入磁盘上的内容。"""
@@ -326,7 +342,7 @@ class DocArea(QWidget):
 
     def save_doc(self, doc: Doc) -> bool:
         """保存一个文档；没有修改也算成功。用户取消、或写不进去返回 False（修改都还在）。"""
-        if not doc.view.is_modified():
+        if not self._modified([doc]):
             return True
         if doc.task_id is not None:         # 正在读的是保存之前的内容，读回来会被当成外部修改
             self.runner.cancel(doc.task_id)
@@ -357,11 +373,11 @@ class DocArea(QWidget):
 
     def save_current(self) -> bool:
         doc = self.current_doc()
-        return doc is not None and doc.view.is_modified() and self.save_doc(doc)
+        return doc is not None and bool(self._modified([doc])) and self.save_doc(doc)
 
     def _may_close(self, docs: list[Doc]) -> bool:
         """关闭这些文档之前：有没保存的就问一次。返回能不能关。"""
-        docs = [d for d in docs if d.view.is_modified()]
+        docs = self._modified(docs)
         if not docs:
             return True
         choice = self.ask_unsaved(self, "关闭文档", [d.tip for d in docs])
@@ -384,6 +400,7 @@ class DocArea(QWidget):
                 self.runner.cancel(doc.task_id)
                 doc.task_id = None
             doc.token += 1
+            doc.view.dispose()
             self.stack.removeWidget(doc.view)
             doc.view.deleteLater()
         if self.tabbar.count() == 0:
