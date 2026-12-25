@@ -183,6 +183,8 @@ class ProjectView(QWidget):
         if not force and now - self._last_refresh < 1.0:
             return
         self._last_refresh = now
+        if self.file_panel is not None:
+            self.file_panel.refresh_info()
         if self.file_docs is not None:
             self.file_docs.reload_all()         # 别的程序改了文件，这里的预览跟着更新
         if self._snap_task is not None:

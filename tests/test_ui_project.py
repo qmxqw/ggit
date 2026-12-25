@@ -2,17 +2,21 @@
 
 在 offscreen 平台上运行真实的界面，用一个临时仓库，只通过公开接口操作和检查。
 """
+import os
+import time
 import unittest
 
 import support
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QModelIndex, QRect, Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QStyleOptionViewItem
 from support import TempDir, commit, git, init_repo, write
 
 from ggit import gitcore
 from ggit.async_runner import AsyncRunner
 from ggit.items import FileRow, Row
 from ggit.options import ViewOptions
+from ggit.ui_files import _fmt_size
 from ggit.ui_project import ProjectView
 
 
@@ -223,6 +227,49 @@ class ProjectViewTest(support.QtTestCase):
         support.wait_until(lambda: doc.sig is not None)
         self.view.set_work_mode("git")
         self.assertIs(self.view.active_docs(), self.view.docs)
+
+    def test_file_tree_shows_size_and_time(self):
+        self.view.set_work_mode("file")
+        panel = self.view.file_panel
+        path = os.path.join(self.repo, "new.txt")
+        when = time.mktime((2026, 1, 2, 3, 4, 0, 0, 0, -1))
+        os.utime(path, (when, when))
+        size = os.path.getsize(path)
+        idx = QModelIndex()
+
+        def found():
+            nonlocal idx
+            idx = panel.proxy.mapFromSource(panel.fs.index(path))
+            return idx.isValid()
+
+        support.wait_until(found)
+        panel.refresh_info()
+        full = f"{size} B  26-01-02 03:04"
+        opt = QStyleOptionViewItem()
+        opt.initFrom(panel.tree)
+        info = panel.file_info
+        name_w = info.sizeHint(opt, idx).width() + info.GAP + info.RIGHT
+
+        def at(room):
+            opt.rect = QRect(0, 0, name_w + room, 20)
+            return info.fitted(opt, idx)
+
+        full_w = opt.fontMetrics.horizontalAdvance(full)
+        self.assertEqual(at(full_w + 2), full)
+        short = at(full_w - 10)                     # 放不下：省左边，右边的时间一定完整
+        self.assertTrue(short.startswith("…") and short.endswith("03:04"), short)
+        self.assertEqual(at(5), "")
+        self.assertRegex(info.info(self.repo), r"^\d\d-\d\d-\d\d \d\d:\d\d$")     # 文件夹只显示时间
+
+        with open(path, "a") as f:                  # 原地改写：刷新后尺寸跟着变
+            f.write("x" * 2048)
+        self.addCleanup(write, self.repo, "new.txt", "untracked\n")
+        self.view.refresh(force=True)
+        self.assertTrue(info.info(path).startswith("2.0 KB"), info.info(path))
+
+    def test_size_units(self):
+        self.assertEqual([_fmt_size(n) for n in (0, 1023, 1024, 5 << 20, 3 << 30)],
+                         ["0 B", "1023 B", "1.0 KB", "5.0 MB", "3.0 GB"])
 
 
 if __name__ == "__main__":

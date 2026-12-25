@@ -2,9 +2,21 @@
 from __future__ import annotations
 
 import os
+import stat
+import time
+from collections.abc import Callable
 
-from PySide6.QtCore import QDir, QModelIndex, QObject, QPersistentModelIndex, QSortFilterProxyModel, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence
+from PySide6.QtCore import (
+    QDir,
+    QModelIndex,
+    QObject,
+    QPersistentModelIndex,
+    QSortFilterProxyModel,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileSystemModel,
@@ -14,11 +26,15 @@ from PySide6.QtWidgets import (
     QMenu,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeView,
     QVBoxLayout,
     QWidget,
 )
 
+from . import theme
 from .fileutil import FileContent, after_save, encode_text, save_file
 from .ui_common import tool_button
 from .ui_diff import MAX_ROWS, Blk, CodeView, text_cells
@@ -30,7 +46,9 @@ def _fmt_size(n: int) -> str:
         return f"{n} B"
     if n < 1024 * 1024:
         return f"{n / 1024:.1f} KB"
-    return f"{n / 1024 / 1024:.1f} MB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / 1024 / 1024:.1f} MB"
+    return f"{n / 1024 / 1024 / 1024:.1f} GB"
 
 
 # ---------------------------------------------------------------- 文本 / 代码编辑
@@ -352,6 +370,61 @@ class _HideGitFilter(QSortFilterProxyModel):
         return self._fs.fileName(self._fs.index(row, 0, parent)) != ".git"
 
 
+class _FileInfoDelegate(QStyledItemDelegate):
+    """文件名右边的空位里靠右显示“尺寸 YY-MM-DD HH:MM”，文件夹只显示时间。
+
+    文件名优先：放不下时从左边省略（先省尺寸，再省日期），连时间都放不下就不显示。
+    """
+    GAP = 14            # 和文件名至少隔开这么多
+    RIGHT = 8
+
+    def __init__(self, path_of: Callable[[QModelIndex | QPersistentModelIndex], str], parent: QObject) -> None:
+        super().__init__(parent)
+        self._path_of = path_of
+        # 不用 QFileSystemModel 里的尺寸和时间：文件被原地改写时它不会更新
+        self._cache: dict[str, str] = {}
+
+    def clear(self) -> None:
+        self._cache.clear()
+
+    def info(self, path: str) -> str:
+        text = self._cache.get(path)
+        if text is None:
+            try:
+                st = os.stat(path)
+                when = time.strftime("%y-%m-%d %H:%M", time.localtime(st.st_mtime))
+                text = when if stat.S_ISDIR(st.st_mode) else f"{_fmt_size(st.st_size)}  {when}"
+            except (OSError, ValueError, OverflowError):
+                text = ""
+            self._cache[path] = text
+        return text
+
+    def fitted(self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex) -> str:
+        """这一行实际显示的文字（按剩余宽度省略过）。"""
+        text = self.info(self._path_of(index))
+        if not text:
+            return ""
+        fm = option.fontMetrics
+        room = option.rect.width() - self.sizeHint(option, index).width() - self.GAP - self.RIGHT
+        if room < fm.horizontalAdvance("…" + text[-5:]):
+            return ""
+        return fm.elidedText(text, Qt.TextElideMode.ElideLeft, room)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem,
+              index: QModelIndex | QPersistentModelIndex) -> None:
+        super().paint(painter, option, index)
+        text = self.fitted(option, index)
+        if not text:
+            return
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        painter.setFont(option.font)
+        painter.setPen(QColor(theme.TEXT if selected else theme.TEXT_FAINT))
+        painter.drawText(option.rect.adjusted(0, 0, -self.RIGHT, 0),
+                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, text)
+        painter.restore()
+
+
 class FileTreePanel(QWidget):
     fileActivated = Signal(str)         # 点击 / 回车选中了一个文件：它的绝对路径
     workModeToggleRequested = Signal()  # 点了“版本管理”：切回 git 模式
@@ -398,11 +471,19 @@ class FileTreePanel(QWidget):
         self.tree.setExpandsOnDoubleClick(False)
         self.tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.file_info = _FileInfoDelegate(self._path_of, self)
+        self.tree.setItemDelegateForColumn(0, self.file_info)
         lay.addWidget(self.tree, 1)
 
+        self.fs.directoryLoaded.connect(self.refresh_info)      # 目录里增删、替换了文件
         self.tree.clicked.connect(self._on_clicked)
         self.tree.activated.connect(self._on_activated)
         self.tree.customContextMenuRequested.connect(self._menu)
+
+    def refresh_info(self, *_: object) -> None:
+        """重新读取显示着的文件的尺寸和修改时间。"""
+        self.file_info.clear()
+        self.tree.viewport().update()
 
     def _path_of(self, idx) -> str:
         return os.path.normpath(self.fs.filePath(self.proxy.mapToSource(idx)))
