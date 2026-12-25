@@ -58,6 +58,17 @@ class FileUtilTest(unittest.TestCase):
         self.assertTrue(all(len(ln) == 99 for ln in fc.lines))       # 被截断的半行已丢弃
         self.assertLessEqual(len(fc.lines), fileutil.MAX_PREVIEW_BYTES // 100)
 
+    def test_walk_files(self):
+        for name in ("a.txt", "sub/b.txt", "sub/deep/c.txt", "node_modules/x.js", ".git/config"):
+            self.w(name, b"x")
+        self.assertEqual(fileutil.walk_files(self.tmp.path), (["a.txt", "sub/b.txt", "sub/deep/c.txt"], False))
+        with mock.patch.object(fileutil, "MAX_WALK_FILES", 2):      # 列不全时留下离根目录近的
+            self.assertEqual(fileutil.walk_files(self.tmp.path), (["a.txt", "sub/b.txt"], True))
+        with mock.patch.object(fileutil, "MAX_WALK_SECONDS", -1):
+            self.assertEqual(fileutil.walk_files(self.tmp.path), (["a.txt"], True))
+        with self.assertRaises(OSError):
+            fileutil.walk_files(self.tmp.sub("nope"))
+
     # ---------------------------------------------------------------- 编辑 / 保存
     def test_format_is_kept_when_writing_back(self):
         cases = {

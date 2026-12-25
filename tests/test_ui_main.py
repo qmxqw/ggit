@@ -157,6 +157,69 @@ class MainWindowTest(support.QtTestCase):
             self.assertEqual(f.read(), "hi")
         self.assertIn("已保存", self.win.statusBar().currentMessage())
 
+    def plain_dir(self, name):
+        path = self.tmp.sub(name)
+        write(path, "note.txt", "hi\n")
+        return path
+
+    def git_action(self, text):
+        return next(a for a in self.win._git_actions if a.text().startswith(text))
+
+    def test_plain_directory_stays_in_file_mode(self):
+        path = self.plain_dir("plain")
+        self.win.add_project_path(self.repo)
+        self.win.add_project_path(path, True)
+        view = self.win.views[path]
+        support.wait_until(lambda: view._snap_task is None and path in self.win.badges)
+        self.assertEqual(view.left_modes.currentIndex(), 1)
+        self.assertTrue(view.file_panel.mode_btn.isHidden())
+        self.assertFalse(self.win.badges[path].error)               # 不显示红点
+        self.assertFalse(self.git_action("提交").isEnabled())
+        self.assertFalse(self.git_action("切换分支").isEnabled())
+        self.assertTrue(self.git_action("Fetch").text())
+
+        self.win.toggle_work_mode()                                 # 切不回版本管理，也不影响别的项目
+        self.assertEqual(view.left_modes.currentIndex(), 1)
+        self.assertEqual(self.win.options.work_mode, "git")
+        self.assertIn("普通目录", self.win.statusBar().currentMessage())
+        self.win.switch_to(0)
+        self.assertEqual(self.win.current_view().left_modes.currentIndex(), 0)
+        self.assertTrue(self.git_action("提交").isEnabled())
+
+        self.win.fetch_all()                                        # 只有一个 Git 项目
+        support.wait_until(lambda: self.win._fetch_all is None)
+        self.assertIn("1 个", self.win.statusBar().currentMessage())
+        self.assertEqual([p.get("plain", False) for p in config.load()["projects"]], [False, True])
+
+    def test_plain_directory_becomes_repo_after_git_init(self):
+        path = self.plain_dir("later")
+        self.win.add_project_path(path, True)
+        view = self.win.views[path]
+        support.wait_until(lambda: view._snap_task is None)
+        view.ops.run_command_text("init")                           # 在命令面板里执行：完成后自动刷新
+        support.wait_until(lambda: not view.plain)
+        self.assertEqual(view.left_modes.currentIndex(), 0)
+        self.assertTrue(self.git_action("提交").isEnabled())
+        self.assertFalse(self.win.projects[0].plain)
+        self.assertNotIn("plain", config.load()["projects"][0])
+        support.wait_until(lambda: not view.ops.busy and view._snap_task is None)
+
+        os.rename(os.path.join(path, ".git"), os.path.join(path, "git-moved"))      # 仓库没了：变回普通目录
+        view.refresh(force=True)
+        support.wait_until(lambda: view.plain)
+        self.assertEqual(view.left_modes.currentIndex(), 1)
+        self.assertTrue(self.win.projects[0].plain)
+
+    def test_plain_directory_search_lists_files(self):
+        path = self.plain_dir("search")
+        self.win.add_project_path(path, True)
+        view = self.win.views[path]
+        found = []
+        view._pick_file_to_open = lambda files, partial=False: found.append((files, partial))
+        self.win.file_search()
+        support.wait_until(lambda: bool(found))
+        self.assertEqual(found, [(["note.txt"], False)])
+
     def test_config_save_failure_is_reported(self):
         blocker = self.cfg.dir.sub("blocker")
         write(self.cfg.dir.path, "blocker", "x")               # 父目录的位置被一个文件占了：一定写不进去

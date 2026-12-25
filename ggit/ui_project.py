@@ -6,6 +6,7 @@
 布局（git 模式）：
   左：状态行（ui_status）/ 更改（ui_changes）/ 图形（ui_graph_panel）或文件历史（ui_history）
   右：说明栏 / 文档标签页（ui_docs）/ diff（ui_diff）；最下面是可收起的命令面板（ui_console）
+普通目录（不是 Git 仓库）固定在 file 模式，刷新时发现有了仓库（git init）就恢复。
 file 模式时左右换成文件树和文件预览（ui_files）。命令面板两种模式共用。
 写操作（Fetch / Pull / Push、暂存、提交、分支…）由 ui_ops.GitOps 执行。
 """
@@ -49,7 +50,8 @@ class ProjectView(QWidget):
     opFinished = Signal(object, str, bool, str)     # 写操作结束：self, 操作名称, 是否成功, 一句话说明
 
     def __init__(self, path: str, name: str, runner: AsyncRunner, options: ViewOptions,
-                 parent: QWidget | None = None, *, history: list[str] | None = None) -> None:
+                 parent: QWidget | None = None, *, history: list[str] | None = None,
+                 plain: bool = False) -> None:
         super().__init__(parent)
         self.path = path
         self.name = name
@@ -61,11 +63,15 @@ class ProjectView(QWidget):
         self._gen = 0                       # 刷新序号：只接受最新一次的结果
         self._snap_task: int | None = None
         self._last_refresh = 0.0
-        self._work_mode = "git"
+        self.plain = plain                  # 普通目录：不是 Git 仓库，只能用 file 模式
+        self._wanted_mode = "git"           # 用户选的模式；普通目录不受它影响
+        self._work_mode = "git"             # 实际显示的模式
         self.file_panel: FileTreePanel | None = None    # file 模式的文件树（第一次进入 file 模式时才创建）
         self.file_docs: DocArea | None = None           # file 模式的文档标签页
         self._build_ui()
         self.console.input.set_history(history or [])
+        if plain:
+            self.set_work_mode(self._wanted_mode)
 
     # ================================================================== 界面
     def _build_ui(self) -> None:
@@ -190,9 +196,9 @@ class ProjectView(QWidget):
         if self._snap_task is not None:
             self.runner.cancel(self._snap_task)
         self._gen += 1
-        gen, path = self._gen, self.path
+        gen, path, plain = self._gen, self.path, self.plain
         self._snap_task = self.runner.submit(
-            lambda: gitcore.get_snapshot(path),
+            lambda: gitcore.read_project(path, plain, gitcore.get_snapshot),
             lambda s: self._on_snapshot(gen, s, force),
             lambda e: self._on_error(gen, e),
         )
@@ -205,12 +211,16 @@ class ProjectView(QWidget):
         self.status.show_error(self.error)
         self.statusChanged.emit(self)
 
-    def _on_snapshot(self, gen: int, snap: Snapshot, force: bool) -> None:
+    def _on_snapshot(self, gen: int, snap: Snapshot | None, force: bool) -> None:
         if not self._alive or gen != self._gen:
             return
         self._snap_task = None
         self.snap = snap
         self.error = ""
+        self._set_plain(snap is None)
+        if snap is None:
+            self.statusChanged.emit(self)
+            return
         self.status.show_snapshot(snap, self.name, self.path)
         self.changes.set_sync(snap.status)
         self.changes.set_changes(snap.status.changes, snap.status.total_changes)
@@ -304,16 +314,19 @@ class ProjectView(QWidget):
         def on_err(e: BaseException) -> None:
             QMessageBox.warning(self, "搜索文件", f"读取文件列表失败：\n{e}")
 
-        if self._work_mode == "file":
+        if self.plain:                          # 没有 git 可问：直接扫描目录
+            self.runner.submit(lambda: fileutil.walk_files(path), lambda res: self._pick_file_to_open(*res), on_err)
+        elif self._work_mode == "file":
             # 已跟踪 + 未被忽略的未跟踪文件：node_modules、build 这类被忽略的大目录不会挤满列表
             self.runner.submit(lambda: gitcore.list_files(path, untracked=True), self._pick_file_to_open, on_err)
         else:
             self.runner.submit(lambda: gitcore.list_files(path), self._pick_file_for_history, on_err)
 
-    def _pick_file_to_open(self, files: list[str]) -> None:
+    def _pick_file_to_open(self, files: list[str], partial: bool = False) -> None:
         if not self._alive:
             return
-        dlg = PickerDialog("打开文件 — 搜索文件", [(f, f) for f in files], self.window())
+        title = f"打开文件 — 文件太多，只搜索其中 {len(files)} 个" if partial else "打开文件 — 搜索文件"
+        dlg = PickerDialog(title, [(f, f) for f in files], self.window())
         if dlg.exec() and dlg.value:
             self.open_file(os.path.join(self.path, dlg.value))
 
@@ -445,10 +458,21 @@ class ProjectView(QWidget):
             return self.file_docs
         return self.docs
 
+    def _set_plain(self, plain: bool) -> None:
+        if plain != self.plain:
+            self.plain = plain
+            self.set_work_mode(self._wanted_mode)
+
     def set_work_mode(self, mode: str) -> None:
+        """切换模式；普通目录始终是 file 模式，只记下用户想要的，变成仓库后再用。"""
+        self._wanted_mode = mode
+        if self.plain:
+            mode = "file"
         self._work_mode = mode
         if mode == "file":
             self._ensure_file_ui()
+        if self.file_panel is not None:
+            self.file_panel.mode_btn.setVisible(not self.plain)
         idx = 1 if (mode == "file" and self.file_panel is not None) else 0
         self.left_modes.setCurrentIndex(idx)
         self.right_modes.setCurrentIndex(idx)

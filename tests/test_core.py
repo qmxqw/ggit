@@ -3,9 +3,12 @@
 运行：  python -m pytest   或   python -m unittest discover -s tests -v
 """
 import itertools
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 import support
 from support import TempDir, commit, git, init_repo, write
@@ -69,9 +72,33 @@ class CoreTest(unittest.TestCase):
 
     def test_not_a_repo(self):
         with self.assertRaises(gitcore.GitError):
-            gitcore.toplevel(self.tmp.path)
-        with self.assertRaises(gitcore.GitError):
             gitcore.get_snapshot(self.tmp.sub("nope"))
+
+    def test_classify_and_read_project(self):
+        with tempfile.TemporaryDirectory(prefix="ggit-test-", ignore_cleanup_errors=True) as d:
+            def read(plain):
+                return gitcore.read_project(d, plain, lambda _p: "repo")
+
+            self.assertEqual(gitcore.classify(d), (os.path.normpath(d), True))
+            self.assertIsNone(read(True))
+            self.assertIsNone(read(False))                  # .git 被删掉的仓库：变成普通目录
+            os.makedirs(os.path.join(d, ".git"))            # 有 .git 但坏了：是错误，不是普通目录
+            with self.assertRaises(gitcore.GitError):
+                gitcore.classify(d)
+            git(d, "init", "-q")
+            self.assertEqual(read(True), "repo")            # git init 之后马上认出来
+            sub = os.path.join(d, "sub")
+            os.makedirs(sub)
+            root, plain = gitcore.classify(sub)             # 仓库里的子目录：根目录是整个仓库
+            self.assertTrue(os.path.samefile(root, d))
+            self.assertFalse(plain)
+            self.assertIsNone(gitcore.read_project(sub, True, lambda _p: "repo"))
+        with self.assertRaises(gitcore.GitError):           # 目录不存在（网络盘断开）：也是错误
+            gitcore.read_project(self.tmp.sub("nope"), True, lambda _p: "repo")
+        for msg in ("未找到 git", "fatal: detected dubious ownership in repository"):
+            with mock.patch.object(gitcore, "run_git", side_effect=gitcore.GitError(msg)), \
+                    self.assertRaises(gitcore.GitError):
+                gitcore.classify(self.tmp.path)
 
     # ---- log ----
     def test_log_and_refs(self):

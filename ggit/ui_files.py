@@ -450,6 +450,9 @@ class FileTreePanel(QWidget):
         hl.addWidget(title, 1)
         self.mode_btn = tool_button("⇄ 版本管理", "切换到 git 模式：提交图 + diff (Alt+F)")
         self.mode_btn.clicked.connect(self.workModeToggleRequested)
+        keep = self.mode_btn.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)      # 普通目录不显示这个按钮，标题栏高度不变
+        self.mode_btn.setSizePolicy(keep)
         hl.addWidget(self.mode_btn)
         lay.addWidget(hdr)
 

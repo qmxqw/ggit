@@ -15,7 +15,9 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 from .cancel import GitCancelledError, get_current_cancel_token
 
@@ -87,7 +89,8 @@ def decode_line(raw: bytes, encoding: str = ENC_AUTO) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
-def run_git(repo: str, args: list[str], *, check: bool = True, timeout: int = 120) -> bytes:
+def run_git(repo: str, args: list[str], *, check: bool = True, timeout: int = 120, english: bool = False) -> bytes:
+    """english：错误信息固定用英文（要靠它判断是什么错误时用）。"""
     cancel_token = get_current_cancel_token()
     if cancel_token and cancel_token.cancelled:
         raise GitCancelledError("操作已取消")
@@ -100,6 +103,8 @@ def run_git(repo: str, args: list[str], *, check: bool = True, timeout: int = 12
     env = dict(os.environ)
     env["GIT_OPTIONAL_LOCKS"] = "0"      # 只读：status 不去更新索引、不抢锁
     env["GIT_TERMINAL_PROMPT"] = "0"
+    if english:
+        env["LC_ALL"] = "C"
     try:
         proc = subprocess.Popen(
             cmd, cwd=repo, stdin=subprocess.DEVNULL,
@@ -132,10 +137,52 @@ def run_git(repo: str, args: list[str], *, check: bool = True, timeout: int = 12
     return stdout
 
 
-def toplevel(path: str) -> str:
-    """返回 path 所在仓库的根目录；不是仓库则抛 GitError。"""
-    out = run_git(path, ["rev-parse", "--show-toplevel"])
-    return os.path.normpath(decode_line(out).strip())
+# --------------------------------------------------------------------------
+# 普通目录（不是 Git 仓库，只能用文件管理）
+# --------------------------------------------------------------------------
+T = TypeVar("T")
+
+
+def _has_dot_git(path: str) -> bool:
+    """path 下面有没有 .git。目录读不了（不存在、网络盘断开、没权限）时抛 GitError，不能当成“没有”。"""
+    if not os.path.isdir(path):
+        raise GitError(f"目录不存在：{path}")
+    try:
+        os.stat(os.path.join(path, ".git"))
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        raise GitError(f"无法读取目录：{e}") from e
+    return True
+
+
+def classify(path: str) -> tuple[str, bool]:
+    """(项目根目录, 是不是普通目录)。path 在某个仓库里时，根目录是那个仓库的根目录。
+
+    只有 git 明确说“不是仓库”才算普通目录；没装 git、目录归属不受信任、仓库损坏等照样抛 GitError。
+    """
+    has = _has_dot_git(path)
+    try:
+        out = run_git(path, ["rev-parse", "--show-toplevel"], english=True)
+    except GitError as e:
+        if has or "not a git repository" not in str(e):
+            raise
+        return os.path.normpath(path), True
+    return os.path.normpath(decode_line(out).strip()), False
+
+
+def read_project(path: str, plain: bool, read: Callable[[str], T]) -> T | None:
+    """项目是 Git 仓库就返回 read(path)，是普通目录返回 None。plain：上次的判断结果。
+
+    每次刷新都重新判断：普通目录里执行了 git init 会变成仓库，.git 被删掉会变成普通目录。
+    """
+    if not _has_dot_git(path):
+        if plain:
+            return None             # 普通目录：不用启动 git
+        root, is_plain = classify(path)
+        if is_plain or os.path.normcase(os.path.realpath(root)) != os.path.normcase(os.path.realpath(path)):
+            return None
+    return read(path)
 
 
 def _git_dir(repo: str) -> str | None:

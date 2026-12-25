@@ -9,13 +9,20 @@ import codecs
 import contextlib
 import os
 import shutil
+import stat
 import tempfile
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
+from .cancel import GitCancelledError, get_current_cancel_token
 from .gitcore import ENC_AUTO, decode_line
 
 MAX_PREVIEW_BYTES = 3 * 1024 * 1024      # 预览最多读这么多，更大的文件只显示开头
+MAX_WALK_FILES = 50000                   # 搜索普通目录时最多列出这么多个文件
+MAX_WALK_SECONDS = 10.0                  # ……最多扫描这么久
+SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache",
+             ".pytest_cache", ".ruff_cache", "$RECYCLE.BIN", "System Volume Information"}
 
 
 @dataclass
@@ -53,6 +60,50 @@ class FileConflict(Exception):
     def __init__(self, deleted: bool) -> None:
         super().__init__("文件已被删除" if deleted else "文件已被别的程序修改")
         self.deleted = deleted
+
+
+def _is_link(entry: os.DirEntry[str]) -> bool:
+    """符号链接或 Windows 的目录联接（junction）：不跟进去，免得绕圈。"""
+    if entry.is_symlink():
+        return True
+    tag = getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0)
+    return tag != 0 and tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+
+
+def walk_files(root: str) -> tuple[list[str], bool]:
+    """普通目录里的所有文件（相对路径，用 / 分隔），以及是不是没列全（太多或太慢）。
+
+    一层一层往下扫：没列全时，留下的是离根目录近的文件。
+    """
+    token = get_current_cancel_token()
+    deadline = time.monotonic() + MAX_WALK_SECONDS
+    out: list[str] = []
+    todo = deque([""])
+    while todo:
+        if token and token.cancelled:
+            raise GitCancelledError("操作已取消")
+        rel = todo.popleft()
+        try:
+            with os.scandir(os.path.join(root, rel)) as it:
+                entries = list(it)
+        except OSError:
+            if not rel:
+                raise
+            continue                         # 没权限的子目录：跳过
+        for e in entries:
+            try:
+                if e.is_dir():
+                    if e.name not in SKIP_DIRS and not _is_link(e):
+                        todo.append(f"{rel}{e.name}/")
+                    continue
+            except OSError:
+                continue
+            if len(out) >= MAX_WALK_FILES:
+                return sorted(out), True
+            out.append(rel + e.name)
+        if todo and time.monotonic() > deadline:
+            return sorted(out), True
+    return sorted(out), False
 
 
 def _encoding_label(data: bytes, encoding: str) -> str:

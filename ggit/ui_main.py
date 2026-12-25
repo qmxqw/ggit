@@ -51,19 +51,24 @@ def _inside_code_view(w: QWidget) -> bool:
 
 
 class ProjectEntry:
-    def __init__(self, path: str, name: str | None = None):
+    def __init__(self, path: str, name: str | None = None, plain: bool = False):
         self.path = path
+        self.plain = plain          # 普通目录（不是 Git 仓库）：只有文件管理
         self.name = name or os.path.basename(path.rstrip("\\/")) or path
 
 
 class Badge:
     """顶部标签第二行要显示的内容。"""
 
-    def __init__(self, branch="", dirty=False, ahead=0, behind=0, error=False):
+    def __init__(self, branch="", dirty=False, ahead=0, behind=0, error=False, plain=False):
+        self.plain = plain
         self.branch, self.dirty, self.ahead, self.behind, self.error = branch, dirty, ahead, behind, error
 
 
 def badge_from_status(s) -> Badge:
+    """s：RepoStatus；None 表示普通目录。"""
+    if s is None:
+        return Badge(plain=True)
     if s.branch:
         branch = s.branch
     elif s.head_oid:
@@ -101,7 +106,7 @@ class MainWindow(QMainWindow):
         cfg = config.load()
         for p in cfg.get("projects", []):
             if isinstance(p, dict) and p.get("path"):
-                self.projects.append(ProjectEntry(p["path"], p.get("name")))
+                self.projects.append(ProjectEntry(p["path"], p.get("name"), bool(p.get("plain"))))
         opts = cfg.get("options", {})
         if isinstance(opts, dict):
             self.options.ignore_ws = bool(opts.get("ignore_ws", False))
@@ -180,7 +185,8 @@ class MainWindow(QMainWindow):
         v.addWidget(bar)
 
         self.stack = QStackedWidget()
-        self.empty_page = QLabel("还没有项目。\n\n点击右上角“全部项目 ▾”里的“添加项目”，或按 Ctrl+O，选择一个 Git 项目目录。")
+        self.empty_page = QLabel("还没有项目。\n\n点击右上角“全部项目 ▾”里的“添加项目”，或按 Ctrl+O，"
+                                 "选择一个 Git 项目或普通目录。")
         self.empty_page.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_page.setObjectName("emptyPage")
         self.stack.addWidget(self.empty_page)
@@ -225,7 +231,7 @@ class MainWindow(QMainWindow):
         self._act(v, "上一处改动", "F3", lambda: self._goto_change(False))
         self._act(v, "下一处改动", "F4", lambda: self._goto_change(True))
         v.addSeparator()
-        self._act(v, "切换分支…（所有本地 / 远端分支）", "Ctrl+B", self.branch_picker)
+        branch_act = self._act(v, "切换分支…（所有本地 / 远端分支）", "Ctrl+B", self.branch_picker)
         self._act(v, "查看文件历史…（搜索文件）", "Ctrl+F", self.file_search)
         v.addSeparator()
         self._act(v, "保存", "Ctrl+S", self.save_current)
@@ -261,7 +267,7 @@ class MainWindow(QMainWindow):
         self._act(g, "Pull（merge 方式）", None, lambda: self._ops(lambda o: o.pull(gitops.PULL_MERGE)))
         self._act(g, "Push（推送）", "Ctrl+Shift+K", lambda: self._ops(lambda o: o.push()))
         self._act(g, "强制推送（--force-with-lease）…", None, lambda: self._ops(lambda o: o.push(force=True)))
-        self._act(g, "Fetch 全部项目", None, self.fetch_all)
+        fetch_all = self._act(g, "Fetch 全部项目", None, self.fetch_all)
         g.addSeparator()
         self._act(g, "切换分支…", None, lambda: self._ops(
             lambda o: o.pick_branch("切换分支", o.switch_branch)))
@@ -292,6 +298,9 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, x=val: self._set_pull_mode(x))
             pgrp.addAction(a)
             pm.addAction(a)
+        # 当前项目是普通目录时变灰的动作（快捷键也跟着失效）；命令面板留着，可以在里面执行 git init
+        self._git_actions = [branch_act, *(a for a in g.actions()
+                                           if a is not fetch_all and a is not pm.menuAction() and not a.isSeparator())]
         g.addSeparator()
         self._act(g, "命令面板（输入 git 命令）", "Ctrl+`", self.toggle_console)
 
@@ -418,6 +427,8 @@ class MainWindow(QMainWindow):
         if bd is not None:
             if bd.error:
                 tip_lines.append("状态：无法读取项目状态")
+            elif bd.plain:
+                tip_lines.append("类型：普通目录（没有版本管理）")
             else:
                 branch_str = bd.branch or "HEAD 分离"
                 status_parts = []
@@ -485,7 +496,7 @@ class MainWindow(QMainWindow):
         view = self.views.get(entry.path)
         if view is None:
             view = ProjectView(entry.path, entry.name, self.runner, self.options,
-                               history=self._cmd_history.get(entry.path))
+                               history=self._cmd_history.get(entry.path), plain=entry.plain)
             view.statusChanged.connect(self._on_view_status)
             view.opFinished.connect(self._on_op_finished)
             view.modeToggleRequested.connect(self.toggle_diff_mode)
@@ -498,6 +509,7 @@ class MainWindow(QMainWindow):
             view.refresh()              # 切回来时顺手刷新一次（1 秒内重复请求会被忽略）
         self.stack.setCurrentWidget(view)
         self._sync_nav()
+        self._sync_git_actions()
         self._update_title()
         self.statusBar().showMessage(entry.path)
         self._save_config()
@@ -521,27 +533,27 @@ class MainWindow(QMainWindow):
     def add_project(self):
         self.bring_to_front()
         start = self.projects[self.current].path if 0 <= self.current < len(self.projects) else ""
-        d = QFileDialog.getExistingDirectory(self, "选择 Git 项目目录", start)
+        d = QFileDialog.getExistingDirectory(self, "选择项目目录（Git 仓库或普通目录）", start)
         if not d:
             return
         # 放到后台：目录在慢速网络盘上时，git 可能要好几秒才返回，不能卡住界面
         self.statusBar().showMessage(f"正在检查：{d} …")
-        self.runner.submit(lambda: gitcore.toplevel(d),
-                           self.add_project_path,
+        self.runner.submit(lambda: gitcore.classify(d),
+                           lambda res: self.add_project_path(*res),
                            lambda e: self._add_project_failed(d, e))
 
     def _add_project_failed(self, d: str, err) -> None:
         self.statusBar().clearMessage()
-        QMessageBox.warning(self, "不是 Git 仓库", f"{d}\n\n{err}")
+        QMessageBox.warning(self, "无法添加项目", f"{d}\n\n{err}")
 
-    def add_project_path(self, top: str) -> None:
-        """添加一个项目（top：仓库根目录）；已经在列表里就切过去。"""
+    def add_project_path(self, top: str, plain: bool = False) -> None:
+        """添加一个项目（top：仓库根目录，或普通目录）；已经在列表里就切过去。"""
         self.statusBar().clearMessage()
         for i, p in enumerate(self.projects):
             if os.path.normcase(p.path) == os.path.normcase(top):
                 self.switch_to(i)
                 return
-        self.projects.append(ProjectEntry(top))
+        self.projects.append(ProjectEntry(top, plain=plain))
         self.current = len(self.projects) - 1
         self.rebuild_nav()
         self.switch_to(self.current)
@@ -575,6 +587,7 @@ class MainWindow(QMainWindow):
         else:
             self.stack.setCurrentWidget(self.empty_page)
             self._update_title()
+            self._sync_git_actions()
             self._save_config()
 
     def move_project(self, from_idx: int, to_idx: int) -> None:
@@ -606,9 +619,30 @@ class MainWindow(QMainWindow):
     def _index_of(self, path: str) -> int:
         return next((i for i, p in enumerate(self.projects) if p.path == path), -1)
 
+    def _sync_git_actions(self) -> None:
+        cur = self.projects[self.current] if 0 <= self.current < len(self.projects) else None
+        for a in self._git_actions:
+            a.setEnabled(cur is None or not cur.plain)
+
+    def _set_plain(self, path: str, plain: bool) -> None:
+        """刷新时重新判断出的项目类型：变了就记进配置（下次启动不会先闪一下版本管理）。"""
+        i = self._index_of(path)
+        if i < 0 or self.projects[i].plain == plain:
+            return
+        self.projects[i].plain = plain
+        self._sync_git_actions()
+        self._save_config()
+        if i == self.current:
+            self.statusBar().showMessage("这个目录不再是 Git 仓库，只能使用文件管理" if plain
+                                         else "已识别为 Git 仓库，可以使用版本管理", 8000)
+
     def _on_view_status(self, view):
+        if not view.error:
+            self._set_plain(view.path, view.plain)
         if view.error:
             self.badges[view.path] = Badge(error=True)
+        elif view.plain:
+            self.badges[view.path] = Badge(plain=True)
         elif view.snap is not None:
             self.badges[view.path] = badge_from_status(view.snap.status)
         else:
@@ -630,8 +664,11 @@ class MainWindow(QMainWindow):
 
     def _read_badge(self, path: str) -> None:
         gen = self._badge_gen[path] = self._badge_gen.get(path, 0) + 1
+        i = self._index_of(path)
+        plain = i >= 0 and self.projects[i].plain
         # 标签上只需要知道“有没有改动”，未跟踪目录不必逐个文件展开
-        self.runner.submit(lambda: gitcore.get_status(path, untracked="normal"),
+        self.runner.submit(lambda: gitcore.read_project(path, plain,
+                                                        lambda p: gitcore.get_status(p, untracked="normal")),
                            lambda st: self._on_badge(path, gen, badge_from_status(st)),
                            lambda _err: self._on_badge(path, gen, Badge(error=True)))
 
@@ -639,6 +676,8 @@ class MainWindow(QMainWindow):
         if self._badge_gen.get(path) != gen:
             return                      # 已经有更新的结果（更晚的一次读取，或项目页面自己刷新过）
         self.badges[path] = badge
+        if not badge.error:
+            self._set_plain(path, badge.plain)
         self._update_button(self._index_of(path))
 
     def _on_app_state(self, state):
@@ -687,12 +726,12 @@ class MainWindow(QMainWindow):
         if self._fetch_all is not None:
             self.statusBar().showMessage("“Fetch 全部项目”还在进行中…", 4000)
             return
-        if not self.projects:
+        targets = [e for e in self.projects if not e.plain]        # 普通目录没有东西可以 fetch
+        if not targets:
+            self.statusBar().showMessage("没有可以 fetch 的 Git 项目", 4000)
             return
-        self._fetch_all = {"pending": set(), "failed": [], "total": len(self.projects)}
-        for e in self.projects:
-            self._fetch_all["pending"].add(e.path)
-        for e in list(self.projects):
+        self._fetch_all = {"pending": {e.path for e in targets}, "failed": [], "total": len(targets)}
+        for e in targets:
             view = self.views.get(e.path)
             if view is not None:
                 if not view.ops.fetch():                    # 这个项目正在执行别的操作
@@ -700,7 +739,7 @@ class MainWindow(QMainWindow):
                 continue
             self._fetch_in_background(e.path, e.name)
         if self._fetch_all is not None:
-            self.statusBar().showMessage(f"正在 fetch 全部 {len(self.projects)} 个项目…")
+            self.statusBar().showMessage(f"正在 fetch 全部 {len(targets)} 个项目…")
 
     def _fetch_in_background(self, path: str, name: str) -> None:
         """还没打开过的项目：不经过命令面板，直接在后台 fetch。"""
@@ -752,6 +791,10 @@ class MainWindow(QMainWindow):
 
     def toggle_work_mode(self):
         """Alt+F：在 git 模式（提交图 + diff）和 file 模式（文件树 + 文件预览）之间切换。"""
+        cur = self.current_view()
+        if cur is not None and cur.plain:       # 模式是所有项目共用的：不能在这里悄悄改掉
+            self.statusBar().showMessage("普通目录没有版本管理，只能使用文件管理", 4000)
+            return
         self.options.work_mode = "file" if self.options.work_mode == "git" else "git"
         for v in self.views.values():
             v.set_work_mode(self.options.work_mode)
@@ -846,7 +889,8 @@ class MainWindow(QMainWindow):
         known = {p.path for p in self.projects}
         history = {p: h for p, h in self._cmd_history.items() if p in known and h}
         err = config.save({
-            "projects": [{"path": p.path, "name": p.name} for p in self.projects],
+            "projects": [{"path": p.path, "name": p.name, **({"plain": True} if p.plain else {})}
+                         for p in self.projects],
             "current": cur,
             "geometry": bytes(self.saveGeometry().toBase64().data()).decode("ascii"),
             "options": {"ignore_ws": self.options.ignore_ws,
