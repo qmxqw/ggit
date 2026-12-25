@@ -19,7 +19,7 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QLabel, QMessageBox, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
-from . import fileutil, gitcore, theme
+from . import fileutil, gitcore, gitops, theme
 from .async_runner import AsyncRunner
 from .gitcore import BranchInfo, Commit, CommitFile, FileChange, FileDiff, HistoryEntry, Snapshot
 from .options import ViewOptions
@@ -29,7 +29,7 @@ from .ui_common import colored, commit_info_html
 from .ui_console import ConsolePanel
 from .ui_dialogs import PickerDialog
 from .ui_diff import DiffDocument
-from .ui_docs import DocArea
+from .ui_docs import Doc, DocArea
 from .ui_files import FileDocument, FileTreePanel
 from .ui_graph_panel import GraphPanel
 from .ui_history import HistoryPanel
@@ -38,7 +38,7 @@ from .ui_status import ProjectStatusBar
 
 _DIFF_EMPTY = ("在左侧点一个文件，查看它的差异。\n\n每点一个文件就新开一个标签，旧的标签不会被关掉；\n"
                "用标签上的 ×、鼠标中键或 Ctrl+W 关闭。")
-_FILE_EMPTY = ("在左侧的文件树里点一个文件，在这里预览。\n\n可以同时打开多个文件；\n"
+_FILE_EMPTY = ("在左侧的文件树里点一个文件，在这里查看和编辑（Ctrl+S 保存）。\n\n可以同时打开多个文件；\n"
                "用标签上的 ×、鼠标中键或 Ctrl+W 关闭。")
 
 
@@ -154,6 +154,7 @@ class ProjectView(QWidget):
                           self.branch_menu.branches)
         self.console.input.branch_source = lambda: [b.name for b in self.branch_menu.branches()]
         self.console.closeRequested.connect(lambda: self.console.setVisible(False))
+        self.ops.before_worktree = self._check_unsaved
         self.ops.consoleRequested.connect(self.show_console)
         self.ops.busyChanged.connect(self.status.set_busy)
         self.ops.busyChanged.connect(self.changes.set_busy)
@@ -361,6 +362,42 @@ class ProjectView(QWidget):
         if on:          # 勾上 Amend：说明框是空的就填上上一次的说明
             self.ops.load_last_message(self.changes.prefill_amend)
 
+    # ================================================================== 没保存的文件
+    def unsaved_docs(self) -> list[Doc]:
+        return self.file_docs.unsaved() if self.file_docs is not None else []
+
+    def save_docs(self, docs: list[Doc]) -> bool:
+        return self.file_docs is None or self.file_docs.save_all(docs)
+
+    def _on_file_saved(self, _path: str) -> None:
+        self._last_refresh = 0.0            # “更改”列表马上跟着更新
+        self.refresh()
+
+    def _check_unsaved(self, cmds: list[list[str]], label: str) -> bool:
+        """执行会读写工作区的 git 命令之前：有相关的文件没保存就先问。返回要不要继续执行。"""
+        def affected(rel: str, cmd: list[str]) -> bool:
+            specs = gitops.pathspecs(cmd)
+            path = os.path.normcase(rel)
+            return specs is None or any(
+                s in (".", "") or path == s or path.startswith(s + os.sep)
+                for s in (os.path.normcase(p).rstrip("\\/") for p in specs))
+
+        cmds = [c for c in cmds if gitops.worktree_effect(c)]
+        docs = [d for d in self.unsaved_docs() if any(affected(d.tip, c) for c in cmds)]
+        if not docs:
+            return True
+        names = "\n".join(f"  {d.tip}" for d in docs[:12]) + ("\n  …" if len(docs) > 12 else "")
+        text = f"这 {len(docs)} 个文件有未保存的修改：\n\n{names}\n\n"
+        if any(gitops.worktree_effect(c) == "destroy" for c in cmds):
+            text += (f"“{label}”会改掉磁盘上的文件。没保存的修改会留在编辑器里，"
+                     "之后可以选择保存覆盖，或者重新载入。")
+            return self.ops.choose(self, label, text, ["继续"]) == 0
+        text += f"“{label}”只会处理磁盘上的内容，不包括这些修改。"
+        if any(gitops.subcommand(c)[0] == "commit" for c in cmds) and len(cmds) == 1:
+            text += "\n注意：只提交已暂存的内容，保存之后还要勾选暂存才会进入提交。"
+        choice = self.ops.choose(self, label, text, ["保存并继续", "不保存，继续"])
+        return choice == 1 or (choice == 0 and self.save_docs(docs))
+
     # ================================================================== 给主窗口用
     def set_diff_mode(self, mode: str) -> None:
         self.docs.set_mode(mode)
@@ -422,10 +459,11 @@ class ProjectView(QWidget):
         self.file_panel.workModeToggleRequested.connect(self.workModeToggleRequested)
         self.left_modes.addWidget(self.file_panel)
         self.file_docs = DocArea(self.runner, self.options, FileDocument, _FILE_EMPTY)
+        self.file_docs.saved.connect(self._on_file_saved)
         self.right_modes.addWidget(self.file_docs)
 
     def open_file(self, abs_path: str) -> None:
-        """file 模式：在新标签里预览文件（已经开着就切过去）。"""
+        """file 模式：在新标签里打开文件（已经开着就切过去）。"""
         if self.file_docs is None:
             return
         rel = os.path.relpath(abs_path, self.path).replace("\\", "/")

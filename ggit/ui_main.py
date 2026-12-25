@@ -33,7 +33,7 @@ from . import __version__, config, gitcore, gitops, theme, winhotkey
 from .async_runner import AsyncRunner
 from .icon import app_icon
 from .options import FONT_DEFAULT, FONT_MAX, FONT_MIN, ViewOptions
-from .ui_dialogs import PickerDialog
+from .ui_dialogs import PickerDialog, unsaved_box
 from .ui_diff import MODE_SPLIT, MODE_UNIFIED
 from .ui_nav import ProjectNav
 from .ui_project import ProjectView
@@ -91,6 +91,7 @@ class MainWindow(QMainWindow):
         self.current = -1
         self._last_badge_refresh = 0.0
         self._quitting = False
+        self.ask_unsaved = unsaved_box  # 测试时替换
         self._nav_stale = False        # 拖动顶部标签期间有被推迟的标签更新
         self._save_error = ""          # 上一次保存配置失败的原因（同一个错误只提示一次）
         self._tip_shown = False
@@ -227,6 +228,8 @@ class MainWindow(QMainWindow):
         self._act(v, "切换分支…（所有本地 / 远端分支）", "Ctrl+B", self.branch_picker)
         self._act(v, "查看文件历史…（搜索文件）", "Ctrl+F", self.file_search)
         v.addSeparator()
+        self._act(v, "保存", "Ctrl+S", self.save_current)
+        self._act(v, "保存全部", "Ctrl+Shift+S", self.save_all)
         self._act(v, "关闭当前文档", "Ctrl+W", lambda: self._docs(lambda d: d.close_current()))
         self._act(v, "关闭全部文档", "Ctrl+Shift+W", lambda: self._docs(lambda d: d.close_all()))
         self._act(v, "上一个文档", "Ctrl+PgUp", lambda: self._docs(lambda d: d.step(-1)))
@@ -358,6 +361,10 @@ class MainWindow(QMainWindow):
                 self.tray.showMessage("ggit 仍在后台运行", "按 Alt+G 随时显示 / 隐藏；右键托盘图标可退出。",
                                       QSystemTrayIcon.MessageIcon.Information, 4000)
             return
+        if not self._confirm_unsaved("退出 ggit", list(self.views.values())):
+            self._quitting = False
+            event.ignore()
+            return
         self._save_config()
         self.hotkey.unregister()
         for v in self.views.values():
@@ -367,6 +374,29 @@ class MainWindow(QMainWindow):
             self.tray.hide()
         super().closeEvent(event)
         QApplication.quit()
+
+    # ================================================================== 没保存的文件
+    def _confirm_unsaved(self, title: str, views: list) -> bool:
+        """这些项目里有没保存的文件就问一次；返回能不能继续（退出 / 移除项目）。"""
+        pending = [(v, v.unsaved_docs()) for v in views]
+        names = [f"{v.name} / {d.tip}" for v, docs in pending for d in docs]
+        if not names:
+            return True
+        if not self.isVisible():            # 从托盘退出：先把窗口显示出来，不然不知道在问什么
+            self.bring_to_front()
+        choice = self.ask_unsaved(self, title, names)
+        return choice == "discard" or (choice == "save" and all(v.save_docs(docs) for v, docs in pending))
+
+    def save_current(self):
+        v = self.current_view()
+        if v is not None and v.active_docs().save_current():
+            self.statusBar().showMessage(f"已保存：{v.active_docs().current_doc().tip}", 4000)
+
+    def save_all(self):
+        v = self.current_view()
+        docs = v.unsaved_docs() if v is not None else []
+        if docs and v.save_docs(docs):
+            self.statusBar().showMessage(f"已保存 {len(docs)} 个文件", 4000)
 
     # ================================================================== 顶部导航
     def _on_nav_drag_finished(self):
@@ -525,6 +555,9 @@ class MainWindow(QMainWindow):
             self, "移除项目", f"从 ggit 中移除“{e.name}”？\n（不会删除磁盘上的任何文件）",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if ok != QMessageBox.StandardButton.Yes:
+            return
+        opened = self.views.get(e.path)
+        if opened is not None and not self._confirm_unsaved("移除项目", [opened]):
             return
         self._fetch_all_one(e.path, e.name, False)     # 正在“Fetch 全部项目”：不再等这个项目
         self._cmd_history.pop(e.path, None)
@@ -765,7 +798,7 @@ class MainWindow(QMainWindow):
             "切换项目：Ctrl+1…0 / Ctrl+Tab / Ctrl+P<br>刷新：F5<br>"
             "切换分支：Ctrl+B（或点左上角的分支名）<br>文件历史：Ctrl+F<br>"
             "切换 diff 模式：Alt+D<br>自动换行：Alt+Z<br>上一处 / 下一处改动：F3 / F4<br>"
-            "关闭文档：Ctrl+W<br><br>Fetch / Pull / Push：Ctrl+Shift+F / L / K<br>"
+            "保存文件：Ctrl+S<br>关闭文档：Ctrl+W<br><br>Fetch / Pull / Push：Ctrl+Shift+F / L / K<br>"
             "提交：Ctrl+K（说明框里 Ctrl+Enter 提交）<br>命令面板：Ctrl+`")
 
     # ================================================================== 字体缩放

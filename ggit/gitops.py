@@ -386,6 +386,43 @@ def _danger(sub: str, opts: list[str]) -> str:
     return ""
 
 
+_WORKTREE_SUBS = {
+    "add", "am", "apply", "bisect", "checkout", "checkout-index", "cherry-pick", "clean", "commit", "merge", "mv",
+    "pull", "read-tree", "rebase", "reset", "restore", "revert", "rm", "sparse-checkout", "stash", "switch",
+}
+
+
+def worktree_effect(args: list[str]) -> str:
+    """这条命令和工作区文件的关系，用来决定执行前要不要提醒“有文件没保存”。
+
+    ""：无关；"use"：会读取或更新工作区的文件；"destroy"：会丢掉工作区里的改动（先保存也没用，会一起丢掉）。
+    """
+    sub, opts = subcommand(args)
+    plain = [o for o in opts if not o.startswith("-")]
+    if sub not in _WORKTREE_SUBS:
+        return ""
+    if sub == "restore":
+        return "destroy" if not _has(opts, "-S", "--staged") or _has(opts, "-W", "--worktree") else ""
+    if sub == "reset":
+        return "destroy" if _has(opts, "--hard", "--merge", "--keep") else ""
+    if sub == "rm":
+        return "" if _has(opts, "--cached") else "destroy"
+    if sub == "clean":
+        return "" if _has(opts, "-n", "--dry-run") else "destroy"
+    if sub == "stash" and plain[:1] in (["list"], ["show"], ["drop"], ["clear"]):
+        return ""
+    if sub == "checkout" and ("--" in opts or plain == ["."]):
+        return "destroy"
+    if sub in ("checkout", "switch") and _has(opts, "-f", "--force", "--discard-changes"):
+        return "destroy"
+    return "destroy" if _has(opts, "--abort", "--skip") else "use"
+
+
+def pathspecs(args: list[str]) -> list[str] | None:
+    """“--”后面指定的路径；没有指定（作用于整个仓库）返回 None。"""
+    return args[args.index("--") + 1:] or None if "--" in args else None
+
+
 # --------------------------------------------------------------------------
 # 常用操作的命令参数
 # --------------------------------------------------------------------------

@@ -1,10 +1,10 @@
-"""file 模式的界面：左侧文件树（以项目根目录为起点），右侧文本 / 代码预览（可同时打开多个）。"""
+"""file 模式的界面：左侧文件树（以项目根目录为起点），右侧查看、编辑文本 / 代码（可同时打开多个）。"""
 from __future__ import annotations
 
 import os
 
 from PySide6.QtCore import QDir, QModelIndex, QObject, QPersistentModelIndex, QSortFilterProxyModel, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileSystemModel,
@@ -19,8 +19,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .fileutil import FileContent, after_save, encode_text, save_file
 from .ui_common import tool_button
-from .ui_diff import MAX_ROWS, Blk, CodeView
+from .ui_diff import MAX_ROWS, Blk, CodeView, text_cells
 from .ui_docs import DocView
 
 
@@ -32,13 +33,78 @@ def _fmt_size(n: int) -> str:
     return f"{n / 1024 / 1024:.1f} MB"
 
 
-# ---------------------------------------------------------------- 文本 / 代码预览
+# ---------------------------------------------------------------- 文本 / 代码编辑
+class EditorView(CodeView):
+    """可以编辑的代码视图：行号按当前行实时算，撤销记录只包含用户自己的修改。"""
+    TAB = 4
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        self._cells_stale = False
+        self._tab_char = False
+        super().__init__(1, None, parent)
+        self.document().contentsChange.connect(self._on_edited)
+
+    def _on_edited(self, *_: int) -> None:
+        self._cells_stale = True
+
+    def load(self, blocks: list[Blk], editable: bool) -> None:
+        doc = self.document()
+        doc.setUndoRedoEnabled(False)       # 填充内容不能被撤销掉
+        self.setReadOnly(not editable)
+        self.set_blocks(blocks)
+        doc.setUndoRedoEnabled(editable)
+        doc.setModified(False)
+        self._cells_stale = False
+        self._tab_char = any(b.text.startswith("\t") for b in blocks)
+
+    def lines(self) -> list[str]:
+        # toPlainText 会把不间断空格换成普通空格，toRawText 原样返回（段落之间是 U+2029）
+        return self.document().toRawText().split("\u2029")
+
+    def long_rows(self) -> set[int]:
+        if self.wrap and self._cells_stale:
+            self._cells = [text_cells(t) for t in self.lines()]
+            self._cells_stale = False
+        return super().long_rows()
+
+    def gutter_row(self, row: int) -> tuple[tuple, bool] | None:
+        return super().gutter_row(row) if self.isReadOnly() else ((str(row + 1),), False)
+
+    def _update_margin(self, *args: object) -> None:
+        if not self.isReadOnly():
+            self._digits = max(3, len(str(self.blockCount())))
+        super()._update_margin(*args)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if not self.isReadOnly():
+            cur = self.textCursor()
+            if event.matches(QKeySequence.StandardKey.InsertLineSeparator):
+                cur.insertBlock()           # Shift+Enter 默认插入 U+2028，写进文件就是个怪字符
+                self.setTextCursor(cur)
+                return
+            if event.key() == Qt.Key.Key_Tab and not event.modifiers() and not self._tab_char:
+                start = self.document().findBlock(cur.selectionStart())
+                col = cur.selectionStart() - start.position()
+                cur.insertText(" " * (self.TAB - col % self.TAB))
+                self.setTextCursor(cur)
+                return
+        super().keyPressEvent(event)
+
+
 class FileDocument(DocView):
-    """一个标签页里的文件预览：标题栏（路径、行数、大小、编码）+ 带行号的只读文本。"""
+    """一个标签页里的文件：标题栏（路径、行数、大小、编码）+ 提示条 + 带行号的编辑器。
+
+    没有未保存的修改时，磁盘上的文件变了就直接换成新内容；有修改时绝不动编辑器里的文字，
+    只在提示条里说明，由用户决定“重新载入”还是“保留我的”。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._fc = None
+        self._fc: FileContent | None = None         # 编辑器内容的起点：打开 / 上次保存时磁盘上的内容
+        self._expected: bytes | None = None         # 保存时磁盘上应该是什么（None：应该不存在）
+        self._disk: FileContent | None = None       # 有未保存的修改时，外部改成了什么
+        self._discard = False
+        self._loading = False
         self._msg = ""
         self._dirty = True
         self._keep = False
@@ -59,15 +125,33 @@ class FileDocument(DocView):
         bl.addWidget(self.info)
         lay.addWidget(bar)
 
+        self.notice = QFrame()
+        self.notice.setObjectName("fileNotice")
+        nl = QHBoxLayout(self.notice)
+        nl.setContentsMargins(8, 4, 8, 4)
+        self.notice_text = QLabel()
+        self.notice_text.setObjectName("fileNoticeText")
+        self.notice_text.setWordWrap(True)
+        self.reload_btn = tool_button("重新载入", "放弃我的修改，显示磁盘上的内容")
+        self.keep_btn = tool_button("保留我的", "继续编辑；保存时直接覆盖磁盘上的这次修改")
+        self.reload_btn.clicked.connect(self.reloadRequested)
+        self.keep_btn.clicked.connect(self._keep_mine)
+        nl.addWidget(self.notice_text, 1)
+        nl.addWidget(self.reload_btn)
+        nl.addWidget(self.keep_btn)
+        self.notice.setVisible(False)
+        lay.addWidget(self.notice)
+
         self.stack = QStackedWidget()
         self.msg_label = QLabel()
         self.msg_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.msg_label.setWordWrap(True)
         self.msg_label.setObjectName("placeholder")
-        self.view = CodeView(1)
+        self.view = EditorView()
         self.stack.addWidget(self.msg_label)    # 0
         self.stack.addWidget(self.view)         # 1
         lay.addWidget(self.stack, 1)
+        self.view.document().modificationChanged.connect(self._on_modification)
 
     # ---- 与 DiffDocument 统一的接口 ----
     def set_title(self, text: str) -> None:
@@ -75,40 +159,48 @@ class FileDocument(DocView):
         self.title.setToolTip(text)
 
     def set_message(self, text: str) -> None:
+        if self.is_modified():                  # 读取出错也不能把没保存的修改盖掉
+            self._notify(text)
+            return
         self._fc = None
         self._msg = text
         self.info.setText("")
         self._render(False)
 
-    def show_result(self, fc, keep_scroll: bool = False) -> None:
+    def show_result(self, fc: FileContent, keep_scroll: bool = False) -> None:
+        if self.is_modified() and not self._discard:
+            self._merge_external(fc)
+            return
+        force, self._discard = self._discard, False
+        old = self._fc
+        self._set_modified(False)
+        self._notify("")
         if fc.message or fc.is_binary:
-            if fc.size:
-                self.info.setText(_fmt_size(fc.size))
+            self.info.setText(_fmt_size(fc.size) if fc.size else "")
+            self.info.setToolTip("")
             self._fc = None
             self._msg = fc.message or "二进制文件，不预览。"
             self._render(False)
             return
+        if (not force and old is not None and fc.same_disk(old.raw) and fc.asked == old.asked
+                and fc.write_protected == old.write_protected):
+            self._expected = old.raw
+            return                              # 就是现在显示的内容（比如刚保存完的刷新）：光标、撤销记录都不动
         self._fc = fc
-        shown = min(len(fc.lines), MAX_ROWS)
-        parts = [f"{len(fc.lines)} 行", _fmt_size(fc.size), fc.encoding]
-        if fc.truncated:
-            parts.append("文件较大，只显示开头")
-        elif shown < len(fc.lines):
-            parts.append(f"只显示前 {shown} 行")
-        self.info.setText(" · ".join(p for p in parts if p))
+        self._expected = fc.raw
+        self._show_info()
         self._render(keep_scroll)
 
     @staticmethod
-    def result_signature(fc):
-        return (fc.message, fc.is_binary, fc.size, fc.encoding, len(fc.lines), hash(tuple(fc.lines)))
+    def result_signature(fc: FileContent) -> object:
+        return (fc.message, fc.is_binary, fc.size, fc.encoding, fc.asked, fc.write_protected, hash(fc.raw))
 
     def set_mode(self, mode: str) -> None:
         pass
 
     def apply_font_size(self, size: int) -> None:
-        self.view.apply_ui_size(size)
-        if self._fc is not None:
-            self._render(True)
+        self.view.apply_ui_size(size)           # 只换字体，不重新填内容：可能有没保存的修改
+        self.view.settle()
 
     def set_wrap(self, on: bool) -> None:
         self.view.set_wrap(on)
@@ -116,7 +208,96 @@ class FileDocument(DocView):
     def goto_change(self, forward: bool = True) -> None:
         pass
 
+    # ---- 编辑 / 保存 ----
+    def is_modified(self) -> bool:
+        return self._fc is not None and self.view.document().isModified()
+
+    def discard_edits(self) -> None:
+        self._discard = True
+
+    def save(self, force: bool = False) -> None:
+        fc = self._fc
+        if fc is None or not self.is_modified():
+            return
+        lines = self.view.lines()
+        data = encode_text(lines, fc)
+        save_file(fc.path, data, self._expected, force=force)
+        self._saved_as(lines, data)
+
+    def _saved_as(self, lines: list[str], data: bytes) -> None:
+        """磁盘上的内容现在和编辑器里的一样了。"""
+        assert self._fc is not None
+        self._fc = after_save(self._fc, lines, data)
+        self._expected = data
+        self._notify("")
+        self._show_info()
+        self._set_modified(False)
+
+    def _merge_external(self, fc: FileContent) -> None:
+        """有没保存的修改时，自动刷新读到了磁盘上的内容。"""
+        assert self._fc is not None
+        if fc.missing:
+            self._expected = None
+            self._notify("磁盘上的这个文件已被删除。你的修改还在，保存会重新创建它。")
+        elif fc.message and not fc.is_binary:
+            self._notify(fc.message)
+        elif fc.same_disk(self._fc.raw):        # 没变，或者又变回去了
+            self._expected = self._fc.raw
+            self._notify("")
+        elif self._expected is not None and fc.same_disk(self._expected):
+            self._notify("")                    # 已经选过“保留我的”
+        else:
+            lines = self.view.lines()
+            data = encode_text(lines, self._fc)
+            if fc.same_disk(data):              # 外部改成了和我一样的内容
+                self._saved_as(lines, data)
+                return
+            self._disk = fc
+            self._notify("这个文件被别的程序修改过，和你未保存的修改冲突。", choose=True)
+
+    def _keep_mine(self) -> None:
+        if self._disk is not None:
+            self._expected = self._disk.raw
+        self._notify("")
+
+    def _notify(self, text: str, choose: bool = False) -> None:
+        if not choose:
+            self._disk = None
+        self.notice_text.setText(text)
+        self.reload_btn.setVisible(choose)
+        self.keep_btn.setVisible(choose)
+        self.notice.setVisible(bool(text))
+
+    def _on_modification(self, on: bool) -> None:
+        if not self._loading:
+            self.modifiedChanged.emit(on)
+
+    def _set_modified(self, on: bool) -> None:
+        self.view.document().setModified(on)
+
     # ---- 内部 ----
+    def _readonly_reason(self) -> str:
+        fc = self._fc
+        if fc is None:
+            return ""
+        if not fc.readonly and len(fc.editor_lines) > MAX_ROWS:
+            return f"超过 {MAX_ROWS} 行"
+        return fc.readonly or ("文件有只读属性" if fc.write_protected else "")
+
+    def _show_info(self, reason: str = "") -> None:
+        fc = self._fc
+        if fc is None:
+            return
+        parts = [f"{len(fc.lines)} 行", _fmt_size(fc.size), fc.encoding]
+        if not fc.truncated and len(fc.editor_lines) > MAX_ROWS:
+            parts.append(f"只显示前 {MAX_ROWS} 行")
+        reason = reason or self._readonly_reason()
+        if reason:
+            parts.append(f"只读：{reason}")
+        self.info.setText(" · ".join(p for p in parts if p))
+        self.info.setToolTip("保存后没法保证其余内容原样不变，所以不能编辑。\n编码识别错了的话，"
+                             "可以在“查看 → 文件编码”里指定。" if fc.readonly and not fc.truncated else "")
+
     def _render(self, keep_scroll: bool) -> None:
         if not self.isVisible():                # 没显示出来的标签页先不渲染，切过去时再画
             self._dirty = True
@@ -129,14 +310,27 @@ class FileDocument(DocView):
             return
         bar = self.view.verticalScrollBar()
         saved = bar.value() if keep_scroll else 0
-        lines = self._fc.lines
+        cur = self.view.textCursor()
+        caret = (cur.blockNumber(), cur.positionInBlock()) if keep_scroll else (0, 0)
+        lines = self._fc.editor_lines
         blocks = [Blk(t, None, None, (str(i + 1),), False) for i, t in enumerate(lines[:MAX_ROWS])]
         if len(lines) > MAX_ROWS:
             blocks.append(Blk(f"… 已省略后面 {len(lines) - MAX_ROWS} 行", None, None, ("",), False))
-        self.view.set_blocks(blocks)
+        editable = not self._readonly_reason()
+        self._loading = True
+        self.view.load(blocks, editable)
+        if editable and self.view.lines() != lines:     # 有编辑器会改掉的控制字符：保存会丢，只能看
+            self.view.setReadOnly(True)
+            self._show_info("含有特殊控制字符")
+        self._loading = False
+        block = self.view.document().findBlockByNumber(caret[0])
+        if block.isValid():
+            cur = self.view.textCursor()
+            cur.setPosition(block.position() + min(caret[1], block.length() - 1))
+            self.view.setTextCursor(cur)
         self.stack.setCurrentIndex(1)
         self.view.settle()
-        if keep_scroll and saved:
+        if keep_scroll:
             QTimer.singleShot(0, lambda: bar.setValue(saved))
 
     def showEvent(self, event):
@@ -232,7 +426,7 @@ class FileTreePanel(QWidget):
             return
         path = self._path_of(idx)
         menu = QMenu(self)
-        a_open = menu.addAction("打开预览")
+        a_open = menu.addAction("打开")
         a_open.setEnabled(not self._is_dir(idx))
         a_rel = menu.addAction("复制相对路径")
         a_abs = menu.addAction("复制完整路径")

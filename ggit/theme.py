@@ -186,6 +186,8 @@ QLabel#placeholder { color: $TEXT_MUTED; font-size: ${PLACEHOLDER_PT}pt; }
 QLabel#emptyPage { color: $TEXT_MUTED; font-size: ${EMPTY_PAGE_PT}pt; }
 QLabel#metaText { color: $TEXT_MUTED; }
 QLabel#fileInfo { color: $TEXT_DIM; }
+QFrame#fileNotice { background: $PANEL_BG; border-bottom: 1px solid $BORDER; }
+QLabel#fileNoticeText { color: $MODIFIED; }
 QLabel#splitCaption { color: $TEXT_MUTED; background: $WINDOW_BG; }
 QLabel#pickerHint { color: $TEXT_MUTED; }
 
@@ -241,7 +243,7 @@ def stylesheet(font_pt: int = FONT_DEFAULT) -> str:
     return _STYLE.substitute(
         TEXT=TEXT, TEXT_BRIGHT=TEXT_BRIGHT, TEXT_HEADER=TEXT_HEADER, TEXT_MUTED=TEXT_MUTED,
         TEXT_DIM=TEXT_DIM, BAR_BG=BAR_BG, PANEL_BG=PANEL_BG, WINDOW_BG=WINDOW_BG, EDITOR_BG=EDITOR_BG,
-        BORDER=BORDER, EDITOR_BORDER=EDITOR_BORDER, ACCENT=ACCENT, REF_TEXT=REF_TEXT,
+        BORDER=BORDER, EDITOR_BORDER=EDITOR_BORDER, ACCENT=ACCENT, REF_TEXT=REF_TEXT, MODIFIED=MODIFIED,
         TIP_BG=TIP_BG, TIP_BORDER=TIP_BORDER, TIP_TEXT=TIP_TEXT, TIP_TITLE=TIP_TITLE, SELECTION=SELECTION,
         PLACEHOLDER_PT=font_pt + 1, EMPTY_PAGE_PT=font_pt + 2)
 

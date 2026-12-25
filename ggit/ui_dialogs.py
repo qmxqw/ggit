@@ -11,9 +11,58 @@ from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QVBoxLayout,
+    QWidget,
+)
 
 from . import theme
+
+MAX_LISTED = 12         # 对话框里最多列出这么多个文件
+
+
+def _buttons_box(parent: QWidget, title: str, text: str, options: list[tuple[str, str]]) -> str:
+    """几个按钮选一个，返回选中的值；“取消”是默认按钮，返回空串。"""
+    box = QMessageBox(QMessageBox.Icon.Warning, title, text, QMessageBox.StandardButton.NoButton, parent)
+    values = {}
+    for label, value in options:
+        values[box.addButton(label, QMessageBox.ButtonRole.AcceptRole)] = value
+    cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    clicked = box.clickedButton()
+    return next((v for b, v in values.items() if b is clicked), "")
+
+
+def unsaved_box(parent: QWidget, title: str, names: list[str]) -> str:
+    """有没保存的文件：返回 "save" / "discard" / ""（取消）。"""
+    listed = "\n".join(f"  {n}" for n in names[:MAX_LISTED])
+    if len(names) > MAX_LISTED:
+        listed += f"\n  … 另外还有 {len(names) - MAX_LISTED} 个"
+    return _buttons_box(parent, title, f"这 {len(names)} 个文件有未保存的修改：\n\n{listed}\n\n要保存吗？",
+                        [("保存", "save"), ("不保存", "discard")])
+
+
+def conflict_box(parent: QWidget, name: str, deleted: bool) -> str:
+    """保存时发现磁盘上的文件变了：返回 "overwrite" / "reload" / ""（取消）。"""
+    if deleted:
+        return _buttons_box(parent, "文件已被删除", f"{name}\n\n磁盘上的这个文件已经被删除。要重新创建它吗？",
+                            [("重新创建", "overwrite")])
+    return _buttons_box(parent, "文件已被修改",
+                        f"{name}\n\n这个文件打开之后又被别的程序修改过。\n\n"
+                        "覆盖：用我的内容替换磁盘上的修改。\n重新载入：放弃我的修改，显示磁盘上的内容。",
+                        [("覆盖", "overwrite"), ("重新载入", "reload")])
+
+
+def error_box(parent: QWidget, title: str, text: str) -> None:
+    QMessageBox.warning(parent, title, text)
 
 
 class PickerDialog(QDialog):

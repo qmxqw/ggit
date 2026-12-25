@@ -14,6 +14,7 @@ from ggit import config, gitcore
 from ggit.async_runner import AsyncRunner
 from ggit.options import ViewOptions
 from ggit.ui_console import ConsolePanel, common_prefix
+from ggit.ui_files import FileDocument
 from ggit.ui_main import MainWindow
 from ggit.ui_project import ProjectView
 
@@ -208,6 +209,51 @@ class OpsTest(support.QtTestCase):
         self.view.changes.message.clear()
         self.view.changes.prefill_amend("迟到的说明")        # 取消之后才读到：不填
         self.assertEqual(self.view.changes.message.toPlainText(), "")
+
+    # ---------------------------------------------------------------- 没保存的文件
+    def open_and_edit(self, name):
+        self.view.set_work_mode("file")
+        self.view.open_file(os.path.join(self.repo, name))
+        assert self.view.file_docs is not None
+        doc = self.view.file_docs.current_doc()
+        assert doc is not None and isinstance(doc.view, FileDocument)
+        support.wait_until(lambda: doc.sig is not None)
+        doc.view.view.insertPlainText("X")
+        self.assertEqual(self.view.unsaved_docs(), [doc])
+        return doc
+
+    def test_unsaved_file_is_asked_before_commit(self):
+        write(self.repo, "b.txt", "b\n")
+        git(self.repo, "add", "b.txt")
+        self.refreshed()
+        doc = self.open_and_edit("a.txt")
+        self.view.ops.commit("只提交 b")
+        self.assertFalse(self.view.ops.busy)                    # 取消：不执行
+        self.assertEqual(self.answers.asked, ["提交"])
+        self.view.ops.unstage(self.view.changes.all_changes())  # 不碰工作区的操作：不问
+        self.wait_op()
+        self.assertTrue(self.view.ops.fetch())
+        self.wait_op()
+        self.view.ops.stage([c for c in self.st().changes if c.path == "b.txt"])    # 不涉及没保存的文件：不问
+        self.wait_op()
+        self.assertEqual(self.answers.asked, ["提交"])
+        self.answers.choice = 0                                 # 保存并继续
+        self.view.ops.run(["commit", "-a", "-m", "全部"], "提交")
+        self.wait_op()
+        self.assertFalse(doc.view.is_modified())
+        self.assertEqual(git(self.repo, "show", "HEAD:a.txt"), "Xbase")
+
+    def test_discard_with_unsaved_edits_keeps_them_in_editor(self):
+        write(self.repo, "a.txt", "changed\n")
+        self.refreshed()
+        doc = self.open_and_edit("a.txt")
+        self.answers.choice = 0                                 # 只有“继续”，不提供先保存（会一起丢掉）
+        self.view.ops.discard(self.view.changes.all_changes())
+        self.wait_op()
+        support.wait_until(lambda: not doc.view.notice.isHidden())
+        self.assertEqual(doc.view.view.lines(), ["Xchanged", ""])
+        with open(os.path.join(self.repo, "a.txt")) as f:
+            self.assertEqual(f.read(), "base\n")
 
     # ---------------------------------------------------------------- Pull / 冲突
     def test_pull_brings_remote_commit(self):

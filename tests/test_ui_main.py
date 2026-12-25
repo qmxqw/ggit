@@ -2,6 +2,7 @@
 
 用临时配置文件和临时仓库，在 offscreen 平台上运行。
 """
+import contextlib
 import os
 import unittest
 
@@ -121,6 +122,40 @@ class MainWindowTest(support.QtTestCase):
         self.assertLessEqual(abs(git_pos.y() - file_pos.y()), 2)
         view.file_panel.mode_btn.click()
         self.assertEqual(self.win.options.work_mode, "git")
+
+    @staticmethod
+    def removed(path):
+        with contextlib.suppress(OSError):
+            os.remove(path)
+        return not os.path.exists(path)
+
+    def test_quit_asks_about_unsaved_files(self):
+        self.win.show()
+        self.win.add_project_path(self.repo)
+        support.wait_until(lambda: bool(self.win.views))
+        view = next(iter(self.win.views.values()))
+        self.win.toggle_work_mode()
+        path = os.path.join(self.repo, "edit-me.txt")
+        write(self.repo, "edit-me.txt", "")
+        self.addCleanup(support.wait_until, lambda: self.removed(path))    # 后台的 git 可能还占着它
+        view.open_file(path)
+        doc = view.file_docs.current_doc()
+        support.wait_until(lambda: doc.sig is not None)
+        doc.view.view.insertPlainText("hi")
+        asked = []
+
+        def ask(parent, title, names):
+            asked.append(names)
+            return ""
+
+        self.win.ask_unsaved = ask
+        self.win.quit_app()
+        self.assertTrue(self.win.isVisible())                   # 取消：不退出
+        self.assertEqual(asked, [["repo / edit-me.txt"]])
+        self.win.save_current()
+        with open(path) as f:
+            self.assertEqual(f.read(), "hi")
+        self.assertIn("已保存", self.win.statusBar().currentMessage())
 
     def test_config_save_failure_is_reported(self):
         blocker = self.cfg.dir.sub("blocker")

@@ -58,6 +58,11 @@ def _n(x) -> str:
     return "" if x is None else str(x)
 
 
+def text_cells(text: str) -> int:
+    """一行文字最多占几个半角字符宽（宁多勿少）。"""
+    return (len(text) + 3 * text.count("\t")) * (1 if text.isascii() else 2)
+
+
 class Blk:
     """一行要显示的内容：文字、底色、前景色、行号栏的数字、是否改动行。"""
     __slots__ = ("text", "bg", "fg", "nums", "changed")
@@ -215,6 +220,8 @@ class CodeView(QPlainTextEdit):
 
     def apply_ui_size(self, ui_pt: int) -> None:
         """界面字号变了：代码字体（等宽，比界面字体大 1 号）跟着变。"""
+        if self.wrap:
+            self._relayout.mark(self.top_row())
         self.setFont(code_font(ui_pt))
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
         self._update_margin()
@@ -224,7 +231,7 @@ class CodeView(QPlainTextEdit):
         self._chg = [b.changed for b in blocks]
         mx = max([len(s) for n in self._nums for s in n] + [1])
         self._digits = max(3, mx)
-        self._cells = [(len(b.text) + 3 * b.text.count("\t")) * (1 if b.text.isascii() else 2) for b in blocks]
+        self._cells = [text_cells(b.text) for b in blocks]
         self._pads = {}
         self.setUpdatesEnabled(False)
         self.clear()
@@ -341,6 +348,10 @@ class CodeView(QPlainTextEdit):
             self.settle()
 
     # ---- 行号栏 ----
+    def gutter_row(self, row: int) -> tuple[tuple, bool] | None:
+        """第 row 行在行号栏里的 (各列数字, 是否改动行)。"""
+        return (self._nums[row], self._chg[row]) if row < len(self._nums) else None
+
     def gutter_width(self) -> int:
         if not self._nums:
             return 0
@@ -381,11 +392,13 @@ class CodeView(QPlainTextEdit):
         top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         bottom = top + round(self.blockBoundingRect(block).height())
         while block.isValid() and top <= event.rect().bottom():
-            if block.isVisible() and bottom >= event.rect().top() and n < len(self._nums):
-                p.setPen(theme.GUTTER_FG_CHANGED if self._chg[n] else theme.GUTTER_FG)
+            row = self.gutter_row(n)
+            if block.isVisible() and bottom >= event.rect().top() and row is not None:
+                nums, changed = row
+                p.setPen(theme.GUTTER_FG_CHANGED if changed else theme.GUTTER_FG)
                 line_h = round(self.blockBoundingRect(block).height() / max(1, block.lineCount()))
                 base = top + fm.ascent() + (line_h - fm.height()) // 2      # 折行时行号对着第一行
-                for k, s in enumerate(self._nums[n]):
+                for k, s in enumerate(nums):
                     if s:
                         right = 8 + col_w + k * (col_w + 8)
                         p.drawText(QPointF(right - fm.horizontalAdvance(s), base), s)

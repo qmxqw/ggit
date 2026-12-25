@@ -240,5 +240,19 @@ class RemoteTest(unittest.TestCase):
             gitops.run_git_stream(self.tmp.sub("nope"), ["status"])
 
 
+class WorktreeEffectTest(unittest.TestCase):
+    def test_worktree_effect(self):
+        for cmd, want in (("fetch --all", ""), ("push", ""), ("log", ""), ("restore --staged -- a", ""),
+                          ("stash list", ""), ("reset --soft HEAD~1", ""), ("rm -r --cached -- a", ""),
+                          ("commit -m x", "use"), ("add -A -- a", "use"), ("switch dev", "use"), ("pull", "use"),
+                          ("stash push", "use"), ("merge dev", "use"),
+                          ("restore --source=HEAD --staged --worktree -- a", "destroy"), ("clean -f", "destroy"),
+                          ("reset --hard", "destroy"), ("merge --abort", "destroy"), ("checkout -- a", "destroy"),
+                          ("switch -f dev", "destroy")):
+            self.assertEqual(gitops.worktree_effect(cmd.split()), want, cmd)
+        self.assertEqual(gitops.pathspecs(["add", "-A", "--", "a", "b"]), ["a", "b"])
+        self.assertIsNone(gitops.pathspecs(["add", "-A"]))
+
+
 if __name__ == "__main__":
     unittest.main()

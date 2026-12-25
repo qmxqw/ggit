@@ -99,6 +99,8 @@ class GitOps(QObject):
         self.ask_text: AskText = ask_text_box
         self.choose: Choose = choose_box
         self.pick: Pick = pick_box
+        # 执行会读写工作区文件的命令之前调用（检查没保存的文件）；返回 False 就不执行
+        self.before_worktree: Callable[[list[list[str]], str], bool] = lambda _cmds, _label: True
         console.commandEntered.connect(self.run_command_text)
         console.cancelRequested.connect(self.cancel)
 
@@ -118,6 +120,8 @@ class GitOps(QObject):
             self.consoleRequested.emit(False)
             return False
         cmds = sequence or [args]
+        if any(gitops.worktree_effect(c) for c in cmds) and not self.before_worktree(cmds, label):
+            return False
         repo = self.repo
         self._label = label
         self.console.begin(format_command(cmds[0]))

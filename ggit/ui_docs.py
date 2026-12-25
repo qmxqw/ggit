@@ -2,6 +2,7 @@
 
   * 点击一个文件 = 新开一个标签；已经打开的文件再点只会切换过去，旧的标签不会被关掉
   * 关闭：标签上的 ×、鼠标中键、Ctrl+W；右键标签有“关闭其他 / 关闭全部”；标签可以拖动换顺序
+  * 能编辑的文档（FileDocument）：标题前的圆点 = 有未保存的修改；关闭前询问，保存前检查磁盘上的文件有没有变
 每个项目、每种工作模式（git / file）都有自己的一套标签页，切换项目或模式时各自保留。
 """
 from __future__ import annotations
@@ -16,12 +17,16 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QStackedWidget, QTabBar, QVBoxLayout, QWidget
 
 from .async_runner import AsyncRunner
+from .fileutil import FileConflict
 from .options import ViewOptions
+from .ui_dialogs import conflict_box, error_box, unsaved_box
 
 
 class DocView(QWidget):
     """一个标签页里显示的内容（DiffDocument、FileDocument）都要实现的接口。"""
     modeToggleRequested = Signal()      # diff 视图里“切换模式”按钮被点了（文件预览不会发出）
+    modifiedChanged = Signal(bool)      # 有没有未保存的修改
+    reloadRequested = Signal()          # 放弃修改，重新载入磁盘上的内容
 
     def set_title(self, text: str) -> None:
         raise NotImplementedError
@@ -51,6 +56,16 @@ class DocView(QWidget):
 
     def goto_change(self, forward: bool = True) -> None:
         """跳到下一处 / 上一处改动；没有改动概念的视图什么也不做。"""
+
+    # ---- 编辑（只读的视图用默认实现） ----
+    def is_modified(self) -> bool:
+        return False
+
+    def save(self, force: bool = False) -> None:
+        """写回磁盘。磁盘上的文件变了抛 FileConflict（force：直接覆盖），写不进去抛 OSError。"""
+
+    def discard_edits(self) -> None:
+        """下一次 show_result 不管有没有未保存的修改，直接换成新内容。"""
 
 
 @dataclass(eq=False)
@@ -112,6 +127,7 @@ class DocTabBar(QTabBar):
 
 class DocArea(QWidget):
     infoChanged = Signal(str)          # 当前文档变了：把它的说明交给上层显示
+    saved = Signal(str)                # 一个文档写回磁盘了：它的路径（tip）
     modeToggleRequested = Signal()
 
     def __init__(self, runner: AsyncRunner, options: ViewOptions, view_factory: Callable[[], DocView],
@@ -121,6 +137,10 @@ class DocArea(QWidget):
         self.options = options
         self._view_factory = view_factory
         self._docs: dict[str, Doc] = {}
+        # 对话框（测试时替换）
+        self.ask_unsaved: Callable[[QWidget, str, list[str]], str] = unsaved_box
+        self.ask_conflict: Callable[[QWidget, str, bool], str] = conflict_box
+        self.show_error: Callable[[QWidget, str, str], None] = error_box
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -203,6 +223,8 @@ class DocArea(QWidget):
         view = self._view_factory()
         view.modeToggleRequested.connect(self.modeToggleRequested)
         doc = Doc(key, title, tip, kind, fn, info, view, data)
+        view.modifiedChanged.connect(lambda _on: self._update_tab(doc))
+        view.reloadRequested.connect(lambda: self.reload_discarding(doc))
         view.set_title(tip)
         view.set_wrap(self.options.wrap)
         self.stack.addWidget(view)
@@ -287,8 +309,71 @@ class DocArea(QWidget):
         for doc in self._docs.values():
             doc.view.set_wrap(on)
 
+    # ------------------------------------------------------------ 保存
+    def _update_tab(self, doc: Doc) -> None:
+        i = self._index_of(doc.key)
+        if i >= 0:
+            self.tabbar.setTabText(i, f"● {doc.title}" if doc.view.is_modified() else doc.title)
+
+    def unsaved(self) -> list[Doc]:
+        return [d for d in self._docs.values() if d.view.is_modified()]
+
+    def reload_discarding(self, doc: Doc) -> None:
+        """放弃没保存的修改，重新载入磁盘上的内容。"""
+        doc.view.discard_edits()
+        doc.sig = None
+        self.load(doc, quiet=True)
+
+    def save_doc(self, doc: Doc) -> bool:
+        """保存一个文档；没有修改也算成功。用户取消、或写不进去返回 False（修改都还在）。"""
+        if not doc.view.is_modified():
+            return True
+        if doc.task_id is not None:         # 正在读的是保存之前的内容，读回来会被当成外部修改
+            self.runner.cancel(doc.task_id)
+            doc.task_id = None
+        doc.token += 1
+        doc.sig = None
+        force = False
+        while True:
+            try:
+                doc.view.save(force)
+                break
+            except FileConflict as e:
+                choice = self.ask_conflict(self, doc.tip, e.deleted)
+                if choice == "reload":
+                    self.reload_discarding(doc)
+                if choice != "overwrite":
+                    return False
+                force = True
+            except (OSError, UnicodeError) as e:
+                self.show_error(self, "保存失败", f"{doc.tip}\n\n{e}\n\n修改还在编辑器里，没有丢。")
+                return False
+        self.saved.emit(doc.tip)
+        return True
+
+    def save_all(self, docs: list[Doc] | None = None) -> bool:
+        """依次保存（默认所有没保存的）；有一个没存成就停下，返回 False。"""
+        return all(self.save_doc(d) for d in (self.unsaved() if docs is None else docs))
+
+    def save_current(self) -> bool:
+        doc = self.current_doc()
+        return doc is not None and doc.view.is_modified() and self.save_doc(doc)
+
+    def _may_close(self, docs: list[Doc]) -> bool:
+        """关闭这些文档之前：有没保存的就问一次。返回能不能关。"""
+        docs = [d for d in docs if d.view.is_modified()]
+        if not docs:
+            return True
+        choice = self.ask_unsaved(self, "关闭文档", [d.tip for d in docs])
+        return choice == "discard" or (choice == "save" and self.save_all(docs))
+
     # ------------------------------------------------------------ 关闭 / 切换
     def close_index(self, i: int) -> None:
+        doc = self.doc_at(i)
+        if doc is not None and self._may_close([doc]):
+            self._close(self._index_of(doc.key))
+
+    def _close(self, i: int) -> None:
         key = self._key_at(i)
         if key is None:
             return
@@ -312,13 +397,15 @@ class DocArea(QWidget):
 
     def close_others(self, keep: int) -> None:
         keep_key = self._key_at(keep)
-        for i in range(self.tabbar.count() - 1, -1, -1):
-            if self._key_at(i) != keep_key:
-                self.close_index(i)
+        self._close_docs([d for d in self._docs.values() if d.key != keep_key])
 
     def close_all(self) -> None:
-        for i in range(self.tabbar.count() - 1, -1, -1):
-            self.close_index(i)
+        self._close_docs(self.all_docs())
+
+    def _close_docs(self, docs: list[Doc]) -> None:
+        if self._may_close(docs):
+            for d in docs:
+                self._close(self._index_of(d.key))
 
     def step(self, delta: int) -> None:
         n = self.tabbar.count()
@@ -345,13 +432,18 @@ class DocArea(QWidget):
         if doc is None:
             return
         menu = QMenu(self)
+        a_save = menu.addAction("保存")
+        a_save.setEnabled(doc.view.is_modified())
+        menu.addSeparator()
         a_close = menu.addAction("关闭")
         a_others = menu.addAction("关闭其他")
         a_all = menu.addAction("关闭全部")
         menu.addSeparator()
         a_copy = menu.addAction("复制路径")
         chosen = menu.exec(self.tabbar.mapToGlobal(pos))
-        if chosen == a_close:
+        if chosen == a_save:
+            self.save_doc(doc)
+        elif chosen == a_close:
             self.close_index(i)
         elif chosen == a_others:
             self.close_others(i)

@@ -1,6 +1,8 @@
 """零散的界面部件：搜索框、文档标签页的重读规则、diff 视图、状态行、提交图的悬停提示。"""
+import os
 import re
 import unittest
+from unittest import mock
 
 import support
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
@@ -117,6 +119,177 @@ class DocAreaTest(support.QtTestCase):
         self.open("commit")                     # 提交里的文件永远不变：不重读
         self.app.processEvents()
         self.assertEqual(len(self.calls), 3)
+
+
+class EditFileTest(support.QtTestCase):
+    """编辑、保存、外部修改：DocArea + FileDocument 一起测，磁盘上是真实文件。"""
+
+    def setUp(self):
+        self.runner = AsyncRunner()
+        self.addCleanup(self.runner.shutdown)
+        self.tmp = TempDir()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = self.tmp.sub("x.txt")
+        self.disk(b"one\r\ntwo\r\n")
+        self.area = DocArea(self.runner, ViewOptions(), FileDocument, "empty")
+        self.addCleanup(self.area.deleteLater)
+        self.asked: list[tuple] = []
+        self.answer = ""
+        self.area.ask_unsaved = self.ask
+        self.area.ask_conflict = self.ask
+        self.area.show_error = lambda *a: self.asked.append(a[1:])
+        self.area.resize(600, 300)
+        self.area.show()
+        self.doc = self.area.open_doc("k", "x.txt", "x.txt", "file",
+                                      lambda o: fileutil.read_text_file(self.path, o.encoding), "")
+        view = self.doc.view
+        assert isinstance(view, FileDocument)
+        self.view = view
+        self.edit = self.view.view
+        support.wait_until(lambda: self.doc.sig is not None)
+
+    def ask(self, *args):
+        self.asked.append(args[1:])
+        return self.answer
+
+    def disk(self, data=None):
+        if data is None:
+            with open(self.path, "rb") as f:
+                return f.read()
+        with open(self.path, "wb") as f:
+            f.write(data)
+
+    def refresh(self):
+        self.area.reload_all()
+        support.wait_until(lambda: self.doc.task_id is None)
+
+    def type(self, text):
+        QTest.keyClicks(self.edit, text)
+
+    def text(self):
+        return "\n".join(self.edit.lines())
+
+    def test_edit_and_save(self):
+        self.assertEqual(self.text(), "one\ntwo\n")
+        self.edit.undo()
+        self.assertEqual(self.text(), "one\ntwo\n")         # 载入的内容不会被撤销掉
+        self.type("X")
+        self.assertEqual(self.area.tabbar.tabText(0), "● x.txt")
+        self.edit.undo()
+        self.assertEqual(self.area.tabbar.tabText(0), "x.txt")     # 撤销回原样：不算有修改
+        self.type("X")
+        QTest.keyClick(self.edit, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClick(self.edit, Qt.Key.Key_Tab)
+        self.assertTrue(self.area.save_current())
+        self.assertEqual(self.disk(), b"X\r\n    one\r\ntwo\r\n")
+        self.assertEqual(self.area.tabbar.tabText(0), "x.txt")
+        self.refresh()                                           # 保存后的自动刷新不重绘：光标、撤销都还在
+        self.assertEqual(self.edit.textCursor().position(), 6)
+        self.assertTrue(self.edit.document().isUndoAvailable())
+        self.disk(b"one\r\ntwo\r\n")                            # 外部又改回最初的内容：也要认出来
+        self.refresh()
+        self.assertEqual(self.text(), "one\ntwo\n")
+
+    def test_external_change_without_edits_reloads(self):
+        self.disk(b"new\r\n")
+        self.refresh()
+        self.assertEqual(self.text(), "new\n")
+        self.assertTrue(self.view.notice.isHidden())
+
+    def test_external_change_with_edits_asks(self):
+        self.type("X")
+        self.disk(b"other\r\n")
+        self.refresh()
+        self.assertEqual(self.text(), "Xone\ntwo\n")
+        self.assertFalse(self.view.notice.isHidden())
+        self.assertFalse(self.area.save_current())              # 没选之前直接保存：弹窗，取消
+        self.assertEqual(self.disk(), b"other\r\n")
+        self.view.keep_btn.click()
+        self.assertTrue(self.view.notice.isHidden())
+        self.assertTrue(self.area.save_current())               # 选过“保留我的”：不再问
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.disk(), b"Xone\r\ntwo\r\n")
+
+        self.type("Y")
+        self.disk(b"third\r\n")
+        self.refresh()
+        self.view.reload_btn.click()
+        support.wait_until(lambda: self.text() == "third\n")
+        self.assertFalse(self.view.is_modified())
+        self.assertTrue(self.view.notice.isHidden())
+
+    def test_notice_clears_when_disk_goes_back_or_matches(self):
+        self.type("X")
+        self.disk(b"other\r\n")
+        self.refresh()
+        self.disk(b"one\r\ntwo\r\n")
+        self.refresh()
+        self.assertTrue(self.view.notice.isHidden())
+        self.assertTrue(self.view.is_modified())
+        self.disk(b"Xone\r\ntwo\r\n")                          # 外部改成了和我一样
+        self.refresh()
+        self.assertFalse(self.view.is_modified())
+        self.assertEqual(self.area.tabbar.tabText(0), "x.txt")
+
+    def test_conflict_found_only_when_saving(self):
+        self.type("X")
+        self.disk(b"other\r\n")
+        self.answer = "reload"
+        self.assertFalse(self.area.save_current())
+        support.wait_until(lambda: self.text() == "other\n")
+        self.type("Z")
+        self.disk(b"again\r\n")
+        self.answer = "overwrite"
+        self.assertTrue(self.area.save_current())
+        self.assertEqual(self.disk(), b"oZther\r\n")         # 重新载入后光标还在原来的位置
+
+    def test_deleted_file_can_be_recreated(self):
+        self.type("X")
+        os.remove(self.path)
+        self.refresh()
+        self.assertIn("已被删除", self.view.notice_text.text())
+        self.assertEqual(self.text(), "Xone\ntwo\n")
+        self.assertTrue(self.area.save_current())
+        self.assertEqual(self.disk(), b"Xone\r\ntwo\r\n")
+
+    def test_close_asks_when_unsaved(self):
+        self.type("X")
+        self.area.close_current()                               # 取消：不关
+        self.area.close_all()
+        self.assertEqual((self.area.count(), len(self.asked)), (1, 2))
+        self.answer = "save"
+        self.area.close_current()
+        self.assertEqual(self.area.count(), 0)
+        self.assertEqual(self.disk(), b"Xone\r\ntwo\r\n")
+
+    def test_failed_save_keeps_edits(self):
+        self.type("X")
+        with mock.patch.object(fileutil, "_replace", side_effect=PermissionError("占用")):
+            self.assertFalse(self.area.save_current())
+        self.assertIn("占用", self.asked[0][1])
+        self.assertTrue(self.view.is_modified())
+        self.assertEqual(self.disk(), b"one\r\ntwo\r\n")
+
+    def test_font_wrap_and_encoding_keep_edits(self):
+        self.type("X")
+        self.view.apply_font_size(14)
+        self.view.set_wrap(True)
+        self.area.options.encoding = gitcore.ENC_GBK
+        self.refresh()
+        self.assertEqual(self.text(), "Xone\ntwo\n")
+        self.assertTrue(self.view.is_modified())
+
+    def test_readonly_file_cannot_be_edited(self):
+        self.disk(b"a\r\nb\n")
+        self.refresh()
+        self.type("X")
+        self.assertEqual(self.text(), "a\nb\n")
+        self.assertIn("只读", self.view.info.text())
+        self.disk("a\u00a0b\u2028c\n".encode())                  # 不间断空格、行分隔符：原样保留
+        self.refresh()
+        self.type("X")
+        self.assertTrue(self.area.save_current())
+        self.assertEqual(self.disk(), "Xa\u00a0b\u2028c\n".encode())
 
 
 class DiffDocumentTest(support.QtTestCase):
