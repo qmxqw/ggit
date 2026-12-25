@@ -19,7 +19,7 @@ from ggit.items import Row
 from ggit.options import ViewOptions
 from ggit.ui_dialogs import PickerDialog
 from ggit.ui_diff import MODE_SPLIT, RELAYOUT_MS, DiffDocument
-from ggit.ui_docs import DocArea
+from ggit.ui_docs import CloseButton, DocArea
 from ggit.ui_files import FileDocument
 from ggit.ui_graph import (
     TIP_GAP,
@@ -119,6 +119,31 @@ class DocAreaTest(support.QtTestCase):
         self.open("commit")                     # 提交里的文件永远不变：不重读
         self.app.processEvents()
         self.assertEqual(len(self.calls), 3)
+
+
+    def test_close_icon_is_colored_on_the_current_tab(self):
+        self.area.show()
+        for key in "abc":
+            self.area.open_doc(key, key, key, "file", self.read, "")
+        bar = self.area.tabbar
+
+        def button(i) -> CloseButton:
+            btn = bar.tabButton(i, bar.ButtonPosition.RightSide).findChild(CloseButton)
+            assert btn is not None
+            return btn
+
+        def colored():
+            return [button(i).colored() for i in range(bar.count())]
+        self.assertEqual(colored(), [False, False, True])
+        bar.setCurrentIndex(0)
+        self.assertEqual(colored(), [True, False, False])
+        bar.moveTab(0, 2)                       # 拖动换了位置
+        self.assertEqual(colored(), [False, False, True])
+        self.area.show_note("x")                # 正文区不是任何标签的内容
+        self.assertEqual(colored(), [False, False, False])
+        self.area.close_current()
+        button(1).click()
+        self.assertEqual(([bar.tabText(i) for i in range(bar.count())], colored()), (["b", "a"], [False, True]))
 
 
 class EditFileTest(support.QtTestCase):

@@ -167,6 +167,9 @@ QTabBar::tab {
     border-top-left-radius: 4px; border-top-right-radius: 4px;
 }
 QTabBar::tab:selected { background: $EDITOR_BG; color: $TEXT_BRIGHT; border-top: 2px solid $ACCENT; }
+QTabBar[noteShown="true"]::tab:selected {
+    background: $BAR_BG; color: #b0b0b0; border-top: 1px solid $EDITOR_BORDER;
+}
 QTabBar::tab:hover:!selected { background: #37373d; color: #e0e0e0; }
 QSplitter::handle { background: #3a3a3d; }
 QSplitter::handle:horizontal { width: 2px; }

@@ -21,6 +21,8 @@ from .gitcore import ENC_AUTO, decode_line
 MAX_PREVIEW_BYTES = 3 * 1024 * 1024      # 预览最多读这么多，更大的文件只显示开头
 MAX_WALK_FILES = 50000                   # 搜索普通目录时最多列出这么多个文件
 MAX_WALK_SECONDS = 10.0                  # ……最多扫描这么久
+BINARY_PROBE = 8192                      # 开头这么多字节里有 0 就当作二进制文件
+BINARY_TEXT = "二进制文件，不预览。"
 SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache",
              ".pytest_cache", ".ruff_cache", "$RECYCLE.BIN", "System Volume Information"}
 
@@ -144,9 +146,9 @@ def read_text_file(path: str, encoding: str = ENC_AUTO) -> FileContent:
     else:
         fc.size = len(data)                  # 以实际读到的为准：取大小和读取之间文件可能又变了
     fc.raw = data
-    if b"\0" in data[:8192]:
+    if b"\0" in data[:BINARY_PROBE]:
         fc.is_binary = True
-        fc.message = "二进制文件，不预览。"
+        fc.message = BINARY_TEXT
         return fc
     fc.write_protected = not os.access(path, os.W_OK)
     fc.bom = data.startswith(codecs.BOM_UTF8) and encoding in ("", ENC_AUTO, "utf-8")

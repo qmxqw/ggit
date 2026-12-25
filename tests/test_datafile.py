@@ -98,6 +98,17 @@ class DatabaseTest(TempCase):
         self.assertEqual(self.rows(df, "s.t"), [("[1, NULL]",)])
         os.remove(path)
 
+    def test_why_no_preview(self):
+        make_sqlite(self.tmp.sub("ok.db"))
+        for name, data in (("b.db", b"text"), ("b.csv", b"a\0b"), ("b.exe", b"MZ\0\0")):
+            write(self.tmp.path, name, data)
+            self.assertIn("不预览", datafile.why_no_preview(self.tmp.sub(name)), name)
+        for name, data in (("e.db", b""), ("a.csv", b"a,b"), ("a.txt", b"hi"), ("a.parquet", b"PAR1\0")):
+            write(self.tmp.path, name, data)
+            self.assertEqual(datafile.why_no_preview(self.tmp.sub(name)), "", name)
+        for name in ("ok.db", "none.bin", ""):
+            self.assertEqual(datafile.why_no_preview(self.tmp.sub(name)), "", name)
+
     def test_bad_files(self):
         self.assertIn("不是", self.open("x.db", b"hello, this is not a database").message)
         self.assertIn("空文件", self.open("e.db", b"").message)

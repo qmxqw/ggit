@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .fileutil import FileContent, after_save, encode_text, save_file
+from .fileutil import BINARY_TEXT, FileContent, after_save, encode_text, save_file
 from .ui_common import NoticeBar, tool_button
 from .ui_diff import MAX_ROWS, Blk, CodeView, text_cells
 from .ui_docs import DocView
@@ -187,7 +187,7 @@ class FileDocument(DocView):
             self.info.setText(fmt_size(fc.size) if fc.size else "")
             self.info.setToolTip("")
             self._fc = None
-            self._msg = fc.message or "二进制文件，不预览。"
+            self._msg = fc.message or BINARY_TEXT
             self._render(False)
             return
         if (not force and old is not None and fc.same_disk(old.raw) and fc.asked == old.asked

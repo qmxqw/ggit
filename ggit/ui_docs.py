@@ -12,8 +12,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QGuiApplication, QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QStackedWidget,
+    QStyle,
+    QStyleOption,
     QTabBar,
     QVBoxLayout,
     QWidget,
@@ -103,27 +105,77 @@ class Doc:
 RELOAD_GAP = 1.0                   # 再次打开同一个文档时，距上次读取不到这么久就不重读（比如双击）
 
 
+class CloseButton(QAbstractButton):
+    """标签上的 ×：当前标签的一直是彩色，其它标签的鼠标移上去才变彩色。"""
+
+    def __init__(self, bar: DocTabBar) -> None:
+        super().__init__()
+        self._bar = bar
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.setToolTip("关闭")
+        self.setFixedSize(self.sizeHint())
+
+    def sizeHint(self) -> QSize:
+        M = QStyle.PixelMetric
+        return QSize(self.style().pixelMetric(M.PM_TabCloseIndicatorWidth, None, self),
+                     self.style().pixelMetric(M.PM_TabCloseIndicatorHeight, None, self))
+
+    def colored(self) -> bool:
+        return self.underMouse() or self._bar.is_current(self)
+
+    def enterEvent(self, event) -> None:
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        opt = QStyleOption()
+        opt.initFrom(self)
+        F = QStyle.StateFlag
+        opt.state |= F.State_AutoRaise
+        if self.isDown():
+            opt.state |= F.State_Sunken
+        elif self.colored():
+            opt.state |= F.State_Raised
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorTabClose, opt, QPainter(self), self)
+
+
 class DocTabBar(QTabBar):
     middleClicked = Signal(int)
     CLOSE_GAP = 6                  # 关闭按钮离标签右边的距离
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.currentChanged.connect(self.update_buttons)
+
     def tabInserted(self, index: int) -> None:
-        # 样式表挪不动关闭按钮，套一层带右边距的容器；按钮的点击仍由 Qt 自己处理
+        # 换成自己的关闭按钮：外面套一层带右边距的容器，样式表挪不动它的位置
         super().tabInserted(index)
         side = QTabBar.ButtonPosition.RightSide
-        btn = self.tabButton(index, side)
-        if not isinstance(btn, QAbstractButton):
+        if self.tabButton(index, side) is None:
             return
-        self.setTabButton(index, side, None)   # 先摘下来（Qt 会把它藏起来）
+        btn = CloseButton(self)
         box = QWidget()
         bl = QHBoxLayout(box)
         bl.setContentsMargins(0, 0, self.CLOSE_GAP, 0)
         bl.setSpacing(0)
         bl.addWidget(btn)
-        btn.show()
         box.adjustSize()
         self.setTabButton(index, side, box)
         btn.clicked.connect(lambda: self._close_from(box))
+
+    def is_current(self, btn: CloseButton) -> bool:
+        """这个关闭按钮是不是在当前标签上（正文区显示的是提示时，没有当前标签）。"""
+        box = self.tabButton(self.currentIndex(), QTabBar.ButtonPosition.RightSide)
+        return box is not None and box is btn.parentWidget() and not self.property("noteShown")
+
+    def update_buttons(self) -> None:
+        for btn in self.findChildren(CloseButton):
+            btn.update()
 
     def _close_from(self, box: QWidget) -> None:
         side = QTabBar.ButtonPosition.RightSide
@@ -184,9 +236,17 @@ class DocArea(QWidget):
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setObjectName("placeholder")
         self.stack.addWidget(self.empty)
+        self.note = QLabel()                    # show_note：不属于任何标签的一句话
+        self.note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.note.setWordWrap(True)
+        self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.note.setObjectName("placeholder")
+        self.stack.addWidget(self.note)
+        self.stack.currentChanged.connect(self._mark_note)
         lay.addWidget(self.stack, 1)
 
         self.tabbar.currentChanged.connect(self._on_current)
+        self.tabbar.tabBarClicked.connect(self._on_tab_clicked)
         self.tabbar.tabCloseRequested.connect(self.close_index)
         self.tabbar.middleClicked.connect(self.close_index)
         self.tabbar.customContextMenuRequested.connect(self._menu)
@@ -206,7 +266,8 @@ class DocArea(QWidget):
         return self._docs.get(key) if key is not None else None
 
     def current_doc(self) -> Doc | None:
-        return self.doc_at(self.tabbar.currentIndex())
+        """正在显示的文档；显示的是 show_note 的提示时没有。"""
+        return None if self.note_shown() else self.doc_at(self.tabbar.currentIndex())
 
     def get(self, key: str) -> Doc | None:
         return self._docs.get(key)
@@ -219,6 +280,27 @@ class DocArea(QWidget):
 
     def count(self) -> int:
         return len(self._docs)
+
+    # ------------------------------------------------------------ 提示（不占标签）
+    def show_note(self, text: str) -> None:
+        """在正文区显示一句话，不新开标签；点任意标签、或按 Ctrl+W 就回到文档。"""
+        self.note.setText(text)
+        self.stack.setCurrentWidget(self.note)
+        self.infoChanged.emit("")
+
+    def note_shown(self) -> bool:
+        return self.stack.currentWidget() is self.note
+
+    def _mark_note(self) -> None:
+        """显示提示时，标签栏上不突出任何标签：现在看的不是它们。"""
+        self.tabbar.setProperty("noteShown", self.note_shown())
+        self.tabbar.style().unpolish(self.tabbar)
+        self.tabbar.style().polish(self.tabbar)
+        self.tabbar.update_buttons()
+
+    def _on_tab_clicked(self, i: int) -> None:
+        if self.note_shown() and i == self.tabbar.currentIndex():
+            self._on_current(i)                 # 点的就是当前标签：Qt 不会发 currentChanged
 
     # ------------------------------------------------------------ 打开
     def open_doc(self, key: str, title: str, tip: str, kind: str, fn: Callable[[ViewOptions], Any] | None,
@@ -419,7 +501,9 @@ class DocArea(QWidget):
             self.infoChanged.emit("")
 
     def close_current(self) -> None:
-        if self.tabbar.count():
+        if self.note_shown():
+            self._on_current(self.tabbar.currentIndex())
+        elif self.tabbar.count():
             self.close_index(self.tabbar.currentIndex())
 
     def close_others(self, keep: int) -> None:
@@ -437,7 +521,10 @@ class DocArea(QWidget):
     def step(self, delta: int) -> None:
         n = self.tabbar.count()
         if n:
-            self.tabbar.setCurrentIndex((self.tabbar.currentIndex() + delta) % n)
+            i = (self.tabbar.currentIndex() + delta) % n
+            self.tabbar.setCurrentIndex(i)
+            if self.note_shown():               # 只有一个标签，当前标签没变
+                self._on_current(i)
 
     def goto_change(self, forward: bool) -> None:
         doc = self.current_doc()

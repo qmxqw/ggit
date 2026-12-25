@@ -228,6 +228,34 @@ class ProjectViewTest(support.QtTestCase):
         self.view.set_work_mode("git")
         self.assertIs(self.view.active_docs(), self.view.docs)
 
+    def test_binary_file_shows_note_without_tab(self):
+        self.view.set_work_mode("file")
+        docs = self.view.file_docs
+        path = os.path.join(self.repo, "x.bin")
+        with open(path, "wb") as f:
+            f.write(b"\0\1\2")
+        self.addCleanup(os.remove, path)
+        self.view.open_file(path)               # 还没有标签时
+        self.assertEqual((docs.count(), docs.tabbar.count()), (0, 0))
+        self.assertTrue(docs.note_shown())
+        self.assertIn("x.bin", docs.note.text())
+        self.assertIn("二进制文件，不预览", docs.note.text())
+        docs.close_current()
+        self.assertIs(docs.stack.currentWidget(), docs.empty)
+
+        self.view.open_file(self.repo + "/new.txt")
+        doc = docs.current_doc()
+        support.wait_until(lambda: doc.sig is not None)
+        back = (docs.close_current, lambda: docs.step(1), lambda: docs.tabbar.tabBarClicked.emit(0),
+                lambda: self.view.open_file(self.repo + "/new.txt"))
+        for go_back in back:
+            self.view.open_file(path)
+            self.assertTrue(docs.note_shown())
+            self.assertIsNone(docs.current_doc())
+            go_back()
+            self.assertIs(docs.current_doc(), doc)      # 标签还在，内容也回来了
+            self.assertIs(docs.stack.currentWidget(), doc.view)
+
     def test_file_tree_shows_size_and_time(self):
         self.view.set_work_mode("file")
         panel = self.view.file_panel

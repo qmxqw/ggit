@@ -494,10 +494,15 @@ class ProjectView(QWidget):
         if self.file_docs is None:
             return
         rel = os.path.relpath(abs_path, self.path).replace("\\", "/")
+        key = f"f|{rel}"
+        why = "" if self.file_docs.get(key) else datafile.why_no_preview(abs_path)
+        if why:                                 # 没什么可看的，不值得占一个标签
+            self.file_docs.show_note(f"{rel}\n\n{why}")
+            return
         if datafile.is_data_file(abs_path):
-            self.file_docs.open_doc(f"f|{rel}", os.path.basename(abs_path), rel, "file", data_loader(abs_path), "",
+            self.file_docs.open_doc(key, os.path.basename(abs_path), rel, "file", data_loader(abs_path), "",
                                     data=abs_path, view_factory=lambda: DataDocument(self.runner))
             return
-        self.file_docs.open_doc(f"f|{rel}", os.path.basename(abs_path), rel, "file",
+        self.file_docs.open_doc(key, os.path.basename(abs_path), rel, "file",
                                 lambda o: fileutil.read_text_file(abs_path, o.encoding), "",
                                 data=abs_path)

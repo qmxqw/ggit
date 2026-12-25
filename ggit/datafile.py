@@ -23,7 +23,7 @@ from typing import IO, Any, NamedTuple
 from urllib.parse import quote
 
 from .cancel import GitCancelledError, get_current_cancel_token
-from .fileutil import FileConflict, save_file
+from .fileutil import BINARY_PROBE, BINARY_TEXT, FileConflict, save_file
 from .gitcore import ENC_AUTO, decode_line
 
 CSV_EXTS = {".csv", ".tsv"}
@@ -451,9 +451,9 @@ class CsvFile(DataFile):
                 except UnicodeDecodeError:
                     self._codec = "gb18030"
         with self._open() as f:
-            head = f.read(8192)
+            head = f.read(BINARY_PROBE)
             if b"\0" in head:
-                raise DataError("不是文本格式的 CSV，不预览。")
+                raise DataError(_NOT_CSV)
             start = 3 if head.startswith(b"\xef\xbb\xbf") else 0
             digest.update(head[:start])
             f.seek(start)
@@ -675,6 +675,33 @@ def _disk_state(path: str) -> tuple:
     return tuple(parts)
 
 
+_NOT_CSV = "不是文本格式的 CSV，不预览。"
+_NOT_DB = "不是 SQLite 或 DuckDB 数据库，不预览。"
+
+
+def _is_sqlite(head: bytes) -> bool:
+    return head.startswith(b"SQLite format 3\0")
+
+
+def _is_duckdb(head: bytes) -> bool:
+    return head[8:12] == b"DUCK"
+
+
+def why_no_preview(path: str) -> str:
+    """只看文件开头，判断它是不是没法预览的二进制文件：返回原因，能预览（或读不了，留给打开时报错）返回空字符串。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(BINARY_PROBE)
+    except OSError:
+        return ""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in DB_EXTS:
+        return "" if not head or _is_sqlite(head) or _is_duckdb(head) else _NOT_DB
+    if ext in PARQUET_EXTS or b"\0" not in head:
+        return ""
+    return _NOT_CSV if ext in CSV_EXTS else BINARY_TEXT
+
+
 def _open(path: str, encoding: str) -> DataFile:
     ext = os.path.splitext(path)[1].lower()
     if ext in CSV_EXTS:
@@ -683,11 +710,11 @@ def _open(path: str, encoding: str) -> DataFile:
         return ParquetFile(path)
     with open(path, "rb") as f:
         head = f.read(16)
-    if head == b"SQLite format 3\0":
+    if _is_sqlite(head):
         return SqliteFile(path)
-    if head[8:12] == b"DUCK":
+    if _is_duckdb(head):
         return DuckdbFile(path)
-    raise DataError("空文件。" if not head else "不是 SQLite 或 DuckDB 数据库，不预览。")
+    raise DataError("空文件。" if not head else _NOT_DB)
 
 
 def open_data(path: str, encoding: str = ENC_AUTO, last: DataFile | None = None) -> DataFile:
