@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton
 
 from . import theme
 from .gitcore import Commit
@@ -24,6 +25,16 @@ def section_header(text: str) -> tuple[QFrame, QLabel, QHBoxLayout]:
     lay.addWidget(label)
     lay.addStretch(1)
     return frame, label, lay
+
+
+def tool_button(text: str, tip: str) -> QToolButton:
+    """带边框的小按钮（Fetch / Pull / Push、继续 / 中止、切换工作模式）。"""
+    b = QToolButton()
+    b.setObjectName("syncButton")
+    b.setText(text)
+    b.setToolTip(tip)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    return b
 
 
 def colored(text: str, color: str, *, bold: bool = False) -> str:

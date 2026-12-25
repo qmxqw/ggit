@@ -459,6 +459,7 @@ class MainWindow(QMainWindow):
             view.statusChanged.connect(self._on_view_status)
             view.opFinished.connect(self._on_op_finished)
             view.modeToggleRequested.connect(self.toggle_diff_mode)
+            view.workModeToggleRequested.connect(self.toggle_work_mode)
             view.set_work_mode(self.options.work_mode)
             self.stack.addWidget(view)
             self.views[entry.path] = view

@@ -131,11 +131,11 @@ class OpsTest(support.QtTestCase):
     def test_one_operation_at_a_time(self):
         self.assertTrue(self.view.ops.fetch())
         self.assertTrue(self.view.ops.busy)
-        self.assertFalse(self.view.status.fetch_btn.isEnabled())
+        self.assertFalse(self.view.changes.fetch_btn.isEnabled())
         self.assertFalse(self.view.ops.fetch())             # 上一个还没结束
         self.assertIn("还在执行", self.console_text())
         self.wait_op()
-        self.assertTrue(self.view.status.fetch_btn.isEnabled())
+        self.assertTrue(self.view.changes.fetch_btn.isEnabled())
 
     # ---------------------------------------------------------------- 暂存 / 提交 / 推送
     def test_stage_commit_push_via_panels(self):
@@ -166,10 +166,10 @@ class OpsTest(support.QtTestCase):
         self.assertEqual(self.view.changes.message.toPlainText(), "")
         self.assertEqual([c.path for c in self.st().changes], ["new.txt"])
         self.assertEqual(self.st().ahead, 1)
-        self.assertEqual(self.view.status.push_btn.text(), "↑ Push 1")
+        self.assertEqual(self.view.changes.push_btn.text(), "↑ Push 1")
 
         # Push
-        self.view.status.push_btn.click()
+        self.view.changes.push_btn.click()
         self.wait_op()
         self.assertEqual(self.st().ahead, 0)
         self.assertEqual(git(self.remote, "log", "-1", "--format=%s", "main"), "改了 a")
@@ -201,6 +201,13 @@ class OpsTest(support.QtTestCase):
     def test_amend_prefills_last_message(self):
         self.view.changes.amend.setChecked(True)
         support.wait_until(lambda: self.view.changes.message.toPlainText() == "base")
+        self.view.changes.amend.setChecked(False)           # 取消勾选：清空说明框，误点了可以撤销
+        self.assertEqual(self.view.changes.message.toPlainText(), "")
+        self.view.changes.message.undo()
+        self.assertEqual(self.view.changes.message.toPlainText(), "base")
+        self.view.changes.message.clear()
+        self.view.changes.prefill_amend("迟到的说明")        # 取消之后才读到：不填
+        self.assertEqual(self.view.changes.message.toPlainText(), "")
 
     # ---------------------------------------------------------------- Pull / 冲突
     def test_pull_brings_remote_commit(self):
@@ -210,8 +217,8 @@ class OpsTest(support.QtTestCase):
         self.view.ops.fetch()
         self.wait_op()
         self.assertEqual(self.st().behind, 1)
-        self.assertEqual(self.view.status.pull_btn.text(), "↓ Pull 1")
-        self.view.status.pull_btn.click()
+        self.assertEqual(self.view.changes.pull_btn.text(), "↓ Pull 1")
+        self.view.changes.pull_btn.click()
         self.wait_op()
         self.assertEqual(self.st().behind, 0)
         self.assertTrue(os.path.exists(os.path.join(self.repo, "b.txt")))
@@ -241,7 +248,7 @@ class OpsTest(support.QtTestCase):
     def test_pull_without_upstream_explains(self):
         git(self.repo, "switch", "-q", "-c", "local-only")
         self.refreshed()
-        self.assertFalse(self.view.status.pull_btn.isEnabled())
+        self.assertFalse(self.view.changes.pull_btn.isEnabled())
         self.assertFalse(self.view.ops.pull())
         self.assertIn("没有上游分支", self.console_text())
 

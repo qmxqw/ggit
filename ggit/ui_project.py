@@ -45,6 +45,7 @@ _FILE_EMPTY = ("在左侧的文件树里点一个文件，在这里预览。\n\n
 class ProjectView(QWidget):
     statusChanged = Signal(object)      # 状态（分支 / 是否有改动 / ahead-behind）更新后发出：self
     modeToggleRequested = Signal()      # diff 区的“切换模式”按钮被点了
+    workModeToggleRequested = Signal()  # 左上角的“⇄ 文件管理”/“⇄ 版本管理”被点了
     opFinished = Signal(object, str, bool, str)     # 写操作结束：self, 操作名称, 是否成功, 一句话说明
 
     def __init__(self, path: str, name: str, runner: AsyncRunner, options: ViewOptions,
@@ -158,9 +159,10 @@ class ProjectView(QWidget):
         self.ops.busyChanged.connect(self.changes.set_busy)
         self.ops.commitDone.connect(self.changes.clear_message)
         self.ops.opFinished.connect(lambda label, ok, detail: self.opFinished.emit(self, label, ok, detail))
-        self.status.fetchRequested.connect(self.ops.fetch)
-        self.status.pullRequested.connect(lambda: self.ops.pull())
-        self.status.pushRequested.connect(lambda: self.ops.push())
+        self.status.workModeToggleRequested.connect(self.workModeToggleRequested)
+        self.changes.fetchRequested.connect(self.ops.fetch)
+        self.changes.pullRequested.connect(lambda: self.ops.pull())
+        self.changes.pushRequested.connect(lambda: self.ops.push())
         self.status.continueRequested.connect(self.ops.continue_operation)
         self.status.abortRequested.connect(self.ops.abort_operation)
         self.changes.stageRequested.connect(self.ops.stage)
@@ -207,6 +209,7 @@ class ProjectView(QWidget):
         self.snap = snap
         self.error = ""
         self.status.show_snapshot(snap, self.name, self.path)
+        self.changes.set_sync(snap.status)
         self.changes.set_changes(snap.status.changes, snap.status.total_changes)
         self._refresh_work_docs(snap.status.changes)
         if self.graph_panel.set_snapshot(snap, force) and self.history.path and self.left_stack.currentIndex() == 1:
@@ -355,8 +358,8 @@ class ProjectView(QWidget):
         self.changes.focus_message()
 
     def _on_amend_toggled(self, on: bool) -> None:
-        if on:          # 勾上“修改上一次提交”：说明框是空的就填上上一次的说明
-            self.ops.load_last_message(self.changes.set_message_if_empty)
+        if on:          # 勾上 Amend：说明框是空的就填上上一次的说明
+            self.ops.load_last_message(self.changes.prefill_amend)
 
     # ================================================================== 给主窗口用
     def set_diff_mode(self, mode: str) -> None:
@@ -416,6 +419,7 @@ class ProjectView(QWidget):
             return
         self.file_panel = FileTreePanel(self.path)
         self.file_panel.fileActivated.connect(self.open_file)
+        self.file_panel.workModeToggleRequested.connect(self.workModeToggleRequested)
         self.left_modes.addWidget(self.file_panel)
         self.file_docs = DocArea(self.runner, self.options, FileDocument, _FILE_EMPTY)
         self.right_modes.addWidget(self.file_docs)

@@ -100,6 +100,28 @@ class MainWindowTest(support.QtTestCase):
         self.assertEqual(self.win.options.font_size, FONT_DEFAULT)
         self.assertIn(f"font-size: {FONT_DEFAULT + 1}pt", self.app.styleSheet())
 
+    def test_mode_buttons_switch_back_and_forth_in_place(self):
+        self.win.resize(1200, 700)
+        self.win.show()
+        self.win.add_project_path(self.repo)
+        support.wait_until(lambda: bool(self.win.views))
+        view = next(iter(self.win.views.values()))
+        self.app.processEvents()
+
+        def top_right(btn):
+            return btn.mapTo(self.win, btn.rect().topRight())
+
+        git_pos = top_right(view.status.mode_btn)
+        view.status.mode_btn.click()
+        self.assertEqual(self.win.options.work_mode, "file")
+        self.app.processEvents()
+        file_pos = top_right(view.file_panel.mode_btn)
+        self.assertEqual(git_pos.x(), file_pos.x())
+        self.assertEqual(view.status.mode_btn.width(), view.file_panel.mode_btn.width())
+        self.assertLessEqual(abs(git_pos.y() - file_pos.y()), 2)
+        view.file_panel.mode_btn.click()
+        self.assertEqual(self.win.options.work_mode, "git")
+
     def test_config_save_failure_is_reported(self):
         blocker = self.cfg.dir.sub("blocker")
         write(self.cfg.dir.path, "blocker", "x")               # 父目录的位置被一个文件占了：一定写不进去

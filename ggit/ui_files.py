@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .ui_common import tool_button
 from .ui_diff import MAX_ROWS, Blk, CodeView
 from .ui_docs import DocView
 
@@ -159,6 +160,7 @@ class _HideGitFilter(QSortFilterProxyModel):
 
 class FileTreePanel(QWidget):
     fileActivated = Signal(str)         # 点击 / 回车选中了一个文件：它的绝对路径
+    workModeToggleRequested = Signal()  # 点了“版本管理”：切回 git 模式
 
     def __init__(self, root: str, parent=None):
         super().__init__(parent)
@@ -170,8 +172,8 @@ class FileTreePanel(QWidget):
         hdr = QFrame()
         hdr.setObjectName("fileTreeHeader")
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(8, 6, 8, 6)
-        title = QLabel(f"文件  ·  {os.path.basename(self.root) or self.root}")
+        hl.setContentsMargins(10, 6, 10, 6)      # 和 git 模式的状态行一致，切换按钮位置不跳
+        title = QLabel("文件查看")
         f = title.font()
         f.setBold(True)
         title.setFont(f)
@@ -179,6 +181,9 @@ class FileTreePanel(QWidget):
         title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         title.setToolTip(self.root)
         hl.addWidget(title, 1)
+        self.mode_btn = tool_button("⇄ 版本管理", "切换到 git 模式：提交图 + diff (Alt+F)")
+        self.mode_btn.clicked.connect(self.workModeToggleRequested)
+        hl.addWidget(self.mode_btn)
         lay.addWidget(hdr)
 
         self.fs = QFileSystemModel(self)
