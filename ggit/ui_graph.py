@@ -6,6 +6,7 @@ import html
 import itertools
 import re
 from dataclasses import dataclass
+from typing import cast
 
 from PySide6.QtCore import (
     QAbstractListModel,
@@ -391,7 +392,7 @@ class CommitDelegate(QStyledItemDelegate):
         rect = option.rect
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         # 悬停提示开着时，高亮的是提示框对应的那一行：鼠标移进提示框、或斜着经过别的行时也一眼看得出在看哪个提交
-        tip_row = self.parent().tip_row()
+        tip_row = cast(GraphView, self.parent()).tip_row()
         hovered = not selected and (index.row() == tip_row if tip_row is not None
                                     else bool(option.state & QStyle.StateFlag.State_MouseOver))
         palette = option.palette

@@ -70,8 +70,11 @@ class MainWindowTest(support.QtTestCase):
         bar = self.win.more_btn.parentWidget()
         assert bar is not None
         lay = bar.layout()
-        self.assertIs(lay.itemAt(0).widget(), self.win.nav)
-        self.assertIs(lay.itemAt(lay.count() - 1).widget(), self.win.more_btn)   # 最右边
+        assert lay is not None
+        first, last = lay.itemAt(0), lay.itemAt(lay.count() - 1)
+        assert first is not None and last is not None
+        self.assertIs(first.widget(), self.win.nav)
+        self.assertIs(last.widget(), self.win.more_btn)     # 最右边
         self.win.add_project_path(self.repo)
         acts = self.win.more_menu.actions()
         self.assertTrue(acts[0].text().startswith("＋ 添加项目"))

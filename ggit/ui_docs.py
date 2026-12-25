@@ -14,7 +14,17 @@ from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QStackedWidget, QTabBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QStackedWidget,
+    QTabBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .async_runner import AsyncRunner
 from .fileutil import FileConflict
@@ -102,7 +112,7 @@ class DocTabBar(QTabBar):
         super().tabInserted(index)
         side = QTabBar.ButtonPosition.RightSide
         btn = self.tabButton(index, side)
-        if btn is None:
+        if not isinstance(btn, QAbstractButton):
             return
         self.setTabButton(index, side, None)   # 先摘下来（Qt 会把它藏起来）
         box = QWidget()
